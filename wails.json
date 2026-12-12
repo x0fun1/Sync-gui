@@ -1,0 +1,6 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Rclone Sync",
+  "outputfilename": "RcloneSync",
+  "frontend:dir": "frontend"
+}

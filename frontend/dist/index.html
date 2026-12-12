@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Rclone Sync</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand"><span class="brand-mark">↔</span><span>Rclone Sync</span></div>
+        <nav aria-label="主导航">
+          <button class="nav-item active" data-page="tasks"><span>⟳</span>同步任务</button>
+          <button class="nav-item" disabled><span>⇅</span>传输队列</button>
+          <button class="nav-item" disabled><span>☁</span>存储连接</button>
+          <button class="nav-item" disabled><span>≡</span>活动记录</button>
+        </nav>
+        <div class="sidebar-bottom"><button class="nav-item" data-page="settings"><span>⚙</span>设置</button></div>
+      </aside>
+
+      <main class="main-content">
+        <div id="tasks-view" class="page-view">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">同步控制中心</p>
+            <h1>同步任务</h1>
+          </div>
+          <button class="primary-button" disabled title="任务配置将在下一阶段接入">＋ 添加同步任务</button>
+        </header>
+
+        <section class="status-banner" aria-live="polite">
+          <div class="status-icon">⟳</div>
+          <div class="status-copy">
+            <strong id="status-title">正在启动</strong>
+            <span id="status-description">正在连接本地同步服务…</span>
+          </div>
+          <span class="status-pill" id="status-pill">启动中</span>
+        </section>
+
+        <section class="summary-grid" aria-label="同步概览">
+          <article class="summary-card"><span>同步任务</span><strong id="task-count">0</strong><small>自动双向同步</small></article>
+          <article class="summary-card"><span>正在传输</span><strong id="active-count">0</strong><small>传输由后台处理</small></article>
+          <article class="summary-card"><span>最近变更</span><strong class="summary-muted" id="recent-change">暂无变更</strong><small>本地与云端自动监听</small></article>
+        </section>
+
+        <section class="panel">
+          <div class="panel-heading">
+            <div><h2>任务列表</h2><p>本地与云端的变化将自动双向同步</p></div>
+            <span class="quiet-badge">后台常驻</span>
+          </div>
+          <div class="empty-state">
+            <div class="empty-illustration"><span>▱</span><i>↔</i><span>☁</span></div>
+            <h3>还没有同步任务</h3>
+            <p>添加本地文件夹和 Rclone 存储，即可开始自动双向同步。</p>
+            <span class="coming-soon">任务创建流程正在接入</span>
+          </div>
+        </section>
+
+        <footer class="footer"><span class="engine-dot"></span><span>托盘运行 · 关闭窗口后继续同步</span><span class="footer-spacer"></span><span>Rclone 引擎未配置</span></footer>
+        </div>
+
+        <div id="settings-view" class="page-view" hidden>
+          <header class="topbar">
+            <div><p class="eyebrow">应用偏好</p><h1>设置</h1></div>
+            <span class="quiet-badge">配置接入中</span>
+          </header>
+
+          <section class="panel settings-panel">
+            <div class="panel-heading"><div><h2>同步性能</h2><p>并行数越高，CPU、磁盘、网络和服务端请求占用越高</p></div></div>
+            <div class="settings-body">
+              <label class="setting-row"><span><strong>同时运行的同步任务</strong><small>默认排队执行；性能较强的设备可提高并行任务数</small></span><select disabled><option>1 个任务</option><option>2 个任务</option><option>4 个任务</option><option>8 个任务</option></select></label>
+              <label class="setting-row"><span><strong>单任务文件传输并发</strong><small>对应 Rclone 的 transfers；多任务时总并发约为两项相乘</small></span><input type="number" min="1" max="64" value="4" disabled /></label>
+              <label class="setting-row"><span><strong>单任务检查并发</strong><small>用于目录/对象检查，限制元数据请求和扫描负载</small></span><input type="number" min="1" max="64" value="4" disabled /></label>
+            </div>
+          </section>
+
+          <section class="panel settings-panel">
+            <div class="panel-heading"><div><h2>网络代理</h2><p>应用自己的 Rclone 请求使用此代理，不修改系统代理设置</p></div></div>
+            <div class="settings-body proxy-options">
+              <label class="proxy-choice selected"><input type="radio" name="proxy-mode" checked disabled /><span><strong>跟随系统代理</strong><small>读取操作系统代理和绕过列表；PAC/WPAD 能力依平台而定</small></span></label>
+              <label class="proxy-choice"><input type="radio" name="proxy-mode" disabled /><span><strong>自定义应用代理</strong><small>支持 HTTP、HTTPS 和 SOCKS5；代理凭据保存在系统凭据库</small></span></label>
+              <div class="proxy-fields"><label>代理地址<input type="text" placeholder="例如 socks5h://127.0.0.1:1080" disabled /></label><label>绕过地址<input type="text" placeholder="可选，默认不绕过云端流量" disabled /></label></div>
+              <p class="settings-note">自定义代理连接失败时不会静默直连。设置保存和代理应用将在同步引擎接入后启用。</p>
+            </div>
+          </section>
+
+          <footer class="footer"><span class="engine-dot"></span><span>默认保守并发 · 代理仅作用于本应用</span><span class="footer-spacer"></span><span>暂不可修改</span></footer>
+        </div>
+      </main>
+    </div>
+    <script src="/app.js"></script>
+  </body>
+</html>
