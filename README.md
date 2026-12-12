@@ -22,7 +22,7 @@ go test ./...
 
 ## Release 构建
 
-推送 `v*` 格式的 tag 后，GitHub Actions 会运行测试、构建 Windows x64 和 macOS Universal（Apple Silicon 与 Intel）预览包，并创建 GitHub prerelease：
+推送 `v*` 格式的 tag 后，GitHub Actions 会运行测试，并在一个 GitHub prerelease 中发布四个预览包：Windows x64 安装器与便携 ZIP、macOS Universal（Apple Silicon 与 Intel）DMG 安装镜像与 `.app` 便携 ZIP。
 
 ```powershell
 git tag v0.1.0-preview.1

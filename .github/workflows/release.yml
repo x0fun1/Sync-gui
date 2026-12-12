@@ -44,26 +44,43 @@ jobs:
           msystem: MINGW64
           update: true
           install: mingw-w64-x86_64-gcc
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          $nsisPath = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'NSIS'),
+            (Join-Path $env:ProgramFiles 'NSIS')
+          ) | Where-Object { Test-Path (Join-Path $_ 'makensis.exe') } | Select-Object -First 1
+          if (-not $nsisPath) {
+            throw 'NSIS was not installed.'
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $nsisPath
       - name: Install Wails CLI
         shell: pwsh
         run: |
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
           Add-Content -Path $env:GITHUB_PATH -Value (Join-Path (go env GOPATH) 'bin')
       - name: Build Windows x64 app
-        run: wails build -platform windows/amd64 -clean
-      - name: Package Windows x64 app
+        run: wails build -platform windows/amd64 -clean -nsis
+      - name: Package Windows installer and portable app
         shell: pwsh
         run: |
-          $packageDirectory = Join-Path $env:RUNNER_TEMP 'rclone-sync-windows'
+          $installer = Get-ChildItem 'build/bin' -Filter '*-amd64-installer.exe' -File | Select-Object -First 1
+          if (-not $installer) {
+            throw 'Wails did not produce the Windows NSIS installer.'
+          }
+          $packageDirectory = Join-Path $env:RUNNER_TEMP 'rclone-sync-windows-portable'
           New-Item -ItemType Directory -Force -Path $packageDirectory | Out-Null
           New-Item -ItemType Directory -Force -Path 'release-assets' | Out-Null
           Copy-Item 'build/bin/RcloneSync.exe' $packageDirectory
           Copy-Item 'README.md' $packageDirectory
-          Compress-Archive -Path (Join-Path $packageDirectory '*') -DestinationPath 'release-assets/RcloneSync-windows-x64.zip' -Force
+          Copy-Item $installer.FullName 'release-assets/RcloneSync-windows-x64-setup.exe'
+          Compress-Archive -Path (Join-Path $packageDirectory '*') -DestinationPath 'release-assets/RcloneSync-windows-x64-portable.zip' -Force
       - uses: actions/upload-artifact@v4
         with:
           name: windows-package
-          path: release-assets/RcloneSync-windows-x64.zip
+          path: release-assets/*
           if-no-files-found: error
           retention-days: 1
 
@@ -85,11 +102,15 @@ jobs:
       - name: Package macOS Universal app
         run: |
           mkdir -p release-assets
-          ditto -c -k --sequesterRsrc --keepParent 'build/bin/RcloneSync.app' 'release-assets/RcloneSync-macos-universal.zip'
+          mkdir -p macos-installer
+          ditto -c -k --sequesterRsrc --keepParent 'build/bin/RcloneSync.app' 'release-assets/RcloneSync-macos-universal-portable.zip'
+          ditto 'build/bin/RcloneSync.app' 'macos-installer/RcloneSync.app'
+          ln -s /Applications macos-installer/Applications
+          hdiutil create -volname 'Rclone Sync' -srcfolder macos-installer -ov -format UDZO 'release-assets/RcloneSync-macos-universal.dmg'
       - uses: actions/upload-artifact@v4
         with:
           name: macos-universal-package
-          path: release-assets/RcloneSync-macos-universal.zip
+          path: release-assets/*
           if-no-files-found: error
           retention-days: 1
 
@@ -108,11 +129,11 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           mapfile -t assets < <(find release-assets -type f -print)
-          if [ "${#assets[@]}" -ne 2 ]; then
-            echo "Expected two release archives, found ${#assets[@]}"
+          if [ "${#assets[@]}" -ne 4 ]; then
+            echo "Expected four release packages, found ${#assets[@]}"
             exit 1
           fi
           gh release create "$tag" "${assets[@]}" \
             --title "Rclone Sync $tag" \
-            --notes "Preview build: the sync engine has an integration-tested bidirectional core, but task setup and engine control are not yet available in the graphical interface. Rclone must be installed and configured separately. macOS package is unsigned and not notarized." \
+            --notes "Preview build: includes Windows x64 installer and portable ZIP, plus macOS Universal DMG and portable app ZIP. The sync engine has an integration-tested bidirectional core, but task setup and engine control are not yet available in the graphical interface. Rclone must be installed and configured separately. macOS package is unsigned and not notarized." \
             --prerelease
