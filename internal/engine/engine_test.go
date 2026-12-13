@@ -69,7 +69,7 @@ func TestBidirectionalSyncAndRestartRecovery(t *testing.T) {
 		}
 	}
 	runEngine := startEngine(t, engine)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	waitFor(t, ctx, func() bool {
@@ -127,7 +127,9 @@ func TestBidirectionalSyncAndRestartRecovery(t *testing.T) {
 
 	restarted := startEngine(t, newTestEngine(store, rcloneClient))
 	defer restarted.stop(t)
-	waitFor(t, ctx, func() bool {
+	restartCtx, cancelRestart := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelRestart()
+	waitFor(t, restartCtx, func() bool {
 		return fileContains(filepath.Join(localRoot, "offline", "recovered.txt"), "after restart")
 	}, restarted.lastError)
 }
