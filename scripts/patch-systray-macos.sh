@@ -15,7 +15,10 @@ echo "Patching systray Objective-C delegate in $source_file"
 
 if grep -Eq '(^|[^[:alnum:]_])AppDelegate([^[:alnum:]_]|$)' "$source_file"; then
   chmod u+w "$source_file"
-  perl -pi -e 's/\bAppDelegate\b/SystrayAppDelegate/g' "$source_file"
+  temporary_file="$(mktemp)"
+  trap 'rm -f "$temporary_file"' EXIT
+  perl -pe 's/\bAppDelegate\b/SystrayAppDelegate/g' "$source_file" > "$temporary_file"
+  cat "$temporary_file" > "$source_file"
 fi
 
 if grep -Eq '(^|[^[:alnum:]_])AppDelegate([^[:alnum:]_]|$)' "$source_file"; then
