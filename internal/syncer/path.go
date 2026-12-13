@@ -5,8 +5,34 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
+
+const (
+	PartPrefix = ".rclone-sync-part-"
+	PartSuffix = ".rcsync-part"
+)
+
+var oldCopy = regexp.MustCompile(`\.conflict-([a-f0-9]{8})(-(100|[1-9][0-9]|[2-9]))?(\.[^./]*)?$`)
+
+func LegacySource(name string) (original, signature string) {
+	match := oldCopy.FindStringSubmatchIndex(name)
+	if match == nil {
+		return "", ""
+	}
+	original = name[:match[0]]
+	if match[8] >= 0 {
+		original += name[match[8]:match[9]]
+	}
+	return original, name[match[2]:match[3]]
+}
+
+func IsInternalPath(name string) bool {
+	base := path.Base(name)
+	return strings.HasPrefix(base, PartPrefix) || strings.HasSuffix(base, PartSuffix) ||
+		(strings.Contains(base, ".conflict-") && oldCopy.MatchString(base))
+}
 
 func NormalizeRelativePath(value string) (string, error) {
 	if strings.TrimSpace(value) == "" || strings.ContainsRune(value, '\x00') {
@@ -35,7 +61,7 @@ func LocalPath(root, relative string) (string, error) {
 	}
 	segments := strings.Split(clean, "/")
 	current := root
-	for _, segment := range segments[:len(segments)-1] {
+	for index, segment := range segments {
 		current = filepath.Join(current, segment)
 		info, err := os.Lstat(current)
 		if errors.Is(err, os.ErrNotExist) {
@@ -44,7 +70,7 @@ func LocalPath(root, relative string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		if (index < len(segments)-1 && !info.IsDir()) || info.Mode()&os.ModeSymlink != 0 {
 			return "", errors.New("同步路径包含链接或非目录，已停止该文件的操作")
 		}
 	}

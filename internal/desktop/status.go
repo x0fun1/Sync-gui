@@ -21,18 +21,19 @@ type Transfer struct {
 }
 
 type Status struct {
-	State       string              `json:"state"`
-	Description string              `json:"description"`
-	Busy        string              `json:"busy"`
-	Download    int                 `json:"download"`
-	Network     string              `json:"network"`
-	Rclone      rclone.Installation `json:"rclone"`
-	Tasks       []model.Task        `json:"tasks"`
-	Running     map[string]bool     `json:"running"`
-	Issues      map[string]string   `json:"issues"`
-	Queue       []Transfer          `json:"queue"`
-	Active      map[string]Transfer `json:"active"`
-	History     []Transfer          `json:"history"`
+	State       string               `json:"state"`
+	Description string               `json:"description"`
+	Busy        string               `json:"busy"`
+	Download    int                  `json:"download"`
+	Network     string               `json:"network"`
+	Rclone      rclone.Installation  `json:"rclone"`
+	Tasks       []model.Task         `json:"tasks"`
+	Running     map[string]bool      `json:"running"`
+	Checked     map[string]time.Time `json:"checked"`
+	Issues      map[string]string    `json:"issues"`
+	Queue       []Transfer           `json:"queue"`
+	Active      map[string]Transfer  `json:"active"`
+	History     []Transfer           `json:"history"`
 }
 
 func (service *Service) Changed() <-chan struct{} { return service.changed }
@@ -49,10 +50,14 @@ func (service *Service) Status() Status {
 	result := service.view
 	result.History = append([]Transfer{}, service.view.History...)
 	result.Running = make(map[string]bool, len(service.view.Running))
+	result.Checked = make(map[string]time.Time, len(service.view.Checked))
 	result.Issues = make(map[string]string, len(service.view.Issues))
 	result.Active = make(map[string]Transfer, len(service.view.Active))
 	for id, active := range service.view.Running {
 		result.Running[id] = active
+	}
+	for id, checked := range service.view.Checked {
+		result.Checked[id] = checked
 	}
 	for id, issue := range service.view.Issues {
 		result.Issues[id] = issue
@@ -140,13 +145,24 @@ func (service *Service) issue(id string, err error) {
 
 func (service *Service) scanned(task model.Task) {
 	service.mu.Lock()
+	service.view.Checked[task.ID] = time.Now().UTC()
 	message := service.view.Issues[task.ID]
-	cleared := strings.HasPrefix(message, "远端变更扫描")
-	if cleared {
+	if strings.HasPrefix(message, "远端变更扫描") {
 		delete(service.view.Issues, task.ID)
 	}
 	service.mu.Unlock()
-	if cleared {
+	service.notify()
+}
+
+func (service *Service) localReady(task model.Task) {
+	service.mu.Lock()
+	detail := service.view.Issues[task.ID]
+	recovered := strings.HasPrefix(detail, "本地恢复扫描 · ") || strings.HasPrefix(detail, "启动本地监听 · ") || strings.HasPrefix(detail, "本地监听中断 · ")
+	if recovered {
+		delete(service.view.Issues, task.ID)
+	}
+	service.mu.Unlock()
+	if recovered {
 		service.notify()
 	}
 }
@@ -166,7 +182,7 @@ func (service *Service) record(action, task, path, message string) {
 func (service *Service) transfer(task model.Task, path string, action syncer.Action, done bool, err error) {
 	label := map[syncer.Action]string{
 		syncer.ActionUpload: "upload", syncer.ActionDownload: "download", syncer.ActionDeleteLocal: "deleteLocal",
-		syncer.ActionDeleteRemote: "deleteRemote", syncer.ActionConflict: "conflict",
+		syncer.ActionDeleteRemote: "deleteRemote",
 	}[action]
 	key := task.ID + "/" + path
 	service.mu.Lock()
@@ -179,7 +195,7 @@ func (service *Service) transfer(task model.Task, path string, action syncer.Act
 		service.view.Active[key] = Transfer{Task: task.Name, Path: path, Action: label, At: time.Now()}
 	}
 	service.mu.Unlock()
-	if done && err == nil && action != syncer.ActionConflict {
+	if done && err == nil {
 		service.record(label, task.Name, path, "")
 	} else {
 		service.notify()

@@ -27,7 +27,10 @@ func NewApp() *App {
 	return &App{started: make(chan struct{}), trayUpdates: make(chan desktop.Status, 1)}
 }
 
+var refreshExecutableIcon = func() {}
+
 func (app *App) startup(ctx context.Context) {
+	refreshExecutableIcon()
 	app.ctx, app.cancel = context.WithCancel(ctx)
 	root, err := desktop.DefaultRoot()
 	if err == nil {

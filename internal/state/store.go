@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -8,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -380,6 +380,22 @@ func (store *Store) QueueRemoteChanges(ctx context.Context, taskID string, epoch
 	return store.QueueRemoteBatches(ctx, taskID, map[uint64]bool{epoch: true})
 }
 
+func (store *Store) RemoteListed(ctx context.Context, taskID, relativePath string) (bool, error) {
+	var listed bool
+	err := store.db.View(func(tx *bolt.Tx) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		current := nestedBucket(tx, remoteBucket, taskID)
+		if current == nil {
+			return bolterrors.ErrBucketNotFound
+		}
+		listed = current.Get([]byte(relativePath)) != nil
+		return nil
+	})
+	return listed, err
+}
+
 func (store *Store) BaselineRevision(taskID string) (uint64, error) {
 	var revision uint64
 	err := store.db.View(func(tx *bolt.Tx) error {
@@ -416,72 +432,51 @@ func (store *Store) queueSnapshotChanges(ctx context.Context, taskID string, sna
 			return nil
 		}
 		currentCursor := current.Cursor()
-		for key, value := currentCursor.First(); key != nil; key, value = currentCursor.Next() {
+		for key, value := currentCursor.First(); key != nil; {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			var record remoteRecord
 			if err := json.Unmarshal(value, &record); err != nil {
 				return err
 			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
 			if !epochs[record.Epoch] {
+				resume := append([]byte(nil), key...)
+				if err := currentCursor.Delete(); err != nil {
+					return err
+				}
+				key, value = currentCursor.Seek(resume)
 				continue
 			}
 			baseline, err := decodeBaseline(baselines.Get(key))
 			if err != nil {
 				return err
 			}
-			baselineSnapshot := baseline.Remote
+			previous := baseline.Remote
 			if local {
-				baselineSnapshot = baseline.Local
+				previous = baseline.Local
 			}
-			if !sameVersion(record.Snapshot, baselineSnapshot) {
+			if !syncer.SameVersion(record.Snapshot, previous) || baseline.Diverged() {
 				if err := enqueueScan(pending, key, syncer.ChangeUpsert); err != nil {
 					return err
 				}
 			}
+			key, value = currentCursor.Next()
 		}
 		baselineCursor := baselines.Cursor()
 		for key, value := baselineCursor.First(); key != nil; key, value = baselineCursor.Next() {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if current.Get(key) != nil || syncer.IsInternalPath(string(key)) {
+				continue
+			}
 			baseline, err := decodeBaseline(value)
 			if err != nil {
 				return err
 			}
-			baselineSnapshot := baseline.Remote
-			if local {
-				baselineSnapshot = baseline.Local
-			}
-			if !baselineSnapshot.Exists {
-				continue
-			}
-			encodedCurrent := current.Get(key)
-			if encodedCurrent == nil {
+			if (local && baseline.Local.Exists) || (!local && baseline.Remote.Exists) {
 				if err := enqueueScan(pending, key, syncer.ChangeDelete); err != nil {
-					return err
-				}
-				continue
-			}
-			var record remoteRecord
-			if err := json.Unmarshal(encodedCurrent, &record); err != nil {
-				return err
-			}
-			if !epochs[record.Epoch] {
-				if err := enqueueScan(pending, key, syncer.ChangeDelete); err != nil {
-					return err
-				}
-			}
-		}
-		staleCursor := current.Cursor()
-		for key, value := staleCursor.First(); key != nil; key, value = staleCursor.Next() {
-			var record remoteRecord
-			if err := json.Unmarshal(value, &record); err != nil {
-				return err
-			}
-			if !epochs[record.Epoch] {
-				if err := staleCursor.Delete(); err != nil {
 					return err
 				}
 			}
@@ -537,24 +532,28 @@ func (store *Store) EnqueueSubtreeDelete(ctx context.Context, taskID, relativePa
 		if err != nil {
 			return err
 		}
-		prefix := cleanPath + "/"
+		prefix := []byte(cleanPath + "/")
 		if cleanPath == "." {
-			prefix = ""
+			prefix = nil
 		}
-		return baselines.ForEach(func(key, value []byte) error {
-			path := string(key)
-			if path != cleanPath && !strings.HasPrefix(path, prefix) {
-				return nil
-			}
-			baseline, err := decodeBaseline(value)
-			if err != nil {
+		if baselines.Get([]byte(cleanPath)) != nil {
+			if err := enqueue(pending, PendingEvent{Path: cleanPath, Kind: syncer.ChangeDelete}); err != nil {
 				return err
 			}
-			if !baseline.Local.Exists && !baseline.Remote.Exists {
-				return nil
+		}
+		cursor := baselines.Cursor()
+		for key, _ := cursor.Seek(prefix); key != nil && bytes.HasPrefix(key, prefix); key, _ = cursor.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			return enqueue(pending, PendingEvent{Path: path, Kind: syncer.ChangeDelete})
-		})
+			if syncer.IsInternalPath(string(key)) {
+				continue
+			}
+			if err := enqueue(pending, PendingEvent{Path: string(key), Kind: syncer.ChangeDelete}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -798,8 +797,14 @@ func nestedBucket(tx *bolt.Tx, root []byte, taskID string) *bolt.Bucket {
 }
 
 func enqueueScan(bucket *bolt.Bucket, key []byte, kind syncer.ChangeKind) error {
-	if bucket.Get(key) != nil {
-		return nil
+	if raw := bucket.Get(key); raw != nil {
+		var current PendingEvent
+		if err := json.Unmarshal(raw, &current); err != nil {
+			return err
+		}
+		if current.ClaimedUntil.IsZero() {
+			return nil
+		}
 	}
 	return enqueue(bucket, PendingEvent{Path: string(key), Kind: kind})
 }
@@ -834,14 +839,4 @@ func decodeBaseline(encoded []byte) (syncer.Baseline, error) {
 		return syncer.Baseline{}, err
 	}
 	return baseline, nil
-}
-
-func sameVersion(left, right syncer.Snapshot) bool {
-	if left.Exists != right.Exists {
-		return false
-	}
-	if !left.Exists {
-		return true
-	}
-	return left.Version == right.Version && (left.ContentID == "" || right.ContentID == "" || left.ContentID == right.ContentID)
 }

@@ -127,6 +127,14 @@ header > button, header .actions button, .hero button { font-size: 14px; padding
 .path .icon { color: #7485a5; }
 .task-foot { border-top: 1px solid #edf1f7; padding: 12px 23px; justify-content: space-between; }
 .task-foot .grow { text-align: right; }
+.task-foot .link { font-size: 12px; padding: 2px 4px; gap: 5px; }
+.task-foot .link .icon { width: 15px; height: 15px; }
+#poll-choices { display: flex; gap: 7px; flex-wrap: wrap; }
+#poll-choices button { font-weight: 500; font-size: 12px; padding: 5px 12px; }
+#poll-choices button[aria-pressed="true"] { background: var(--soft); color: var(--primary); border-color: #8aafff; }
+#shared-target { overflow-wrap: anywhere; }
+.device-steps { font-size: 13px; line-height: 1.75; margin: 0; }
+.device-steps li:last-child { margin: 0; }
 .task-warning { font-size: 13px; color: #b14b2f; margin: 8px 24px 15px; overflow-wrap: anywhere; }
 .activity-row { padding: 14px 23px; border-top: 1px solid #edf1f7; }
 .activity-row b { font-size: 13px; }
@@ -186,6 +194,14 @@ dialog {
 dialog::backdrop { background: #101f3f5c; }
 .dialog-head { border-bottom: 1px solid var(--line); padding: 16px 23px; }
 .dialog-head h2 { font-size: 18px; overflow-wrap: anywhere; }
+#task-dialog { width: min(558px, 92vw); }
+#task-dialog .dialog-head { position: sticky; top: 0; z-index: 1; background: #fff; }
+#task-dialog .fields, #task-dialog .stack { gap: 12px; }
+#task-dialog .fields { padding-block: 15px; }
+#task-dialog .note, #task-dialog .caution { padding: 9px 12px; }
+#task-dialog .field { gap: 5px; }
+#task-dialog .dialog-actions { padding-block: 12px; }
+#task-dialog input, #task-dialog select { scroll-margin-block: 78px; }
 .dialog-actions { background: #fff; position: sticky; bottom: 0; padding: 15px 23px; justify-content: flex-end; border-top: 1px solid var(--line); }
 dialog .fields { gap: 15px; }
 #confirm-dialog { width: 425px; }

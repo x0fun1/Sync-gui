@@ -57,7 +57,7 @@
       <div id="history-content"></div>
     </section>
     <section id="settings" class="page" hidden>
-      <header><div><h1>设置</h1><p>管理同步引擎、连接方式和资源占用</p></div></header>
+      <header><div><h1>设置</h1><p>Rclone Sync 1.0.0 · 管理同步引擎、连接方式和资源占用</p></div></header>
       <div class="tabs" role="group" aria-label="设置分类">
         <button data-setting="rclone" class="selected">Rclone</button>
         <button data-setting="proxy">网络代理</button>
@@ -194,13 +194,42 @@
             <div class="inline"><input id="remote-root" spellcheck="false" placeholder="例如 Documents/Work，留空使用根目录"><button id="pick-remote-dir" type="button" data-pick="directory" data-target="remote-root" hidden>浏览</button><button type="button" data-action="test-directory">测试目录</button></div>
             <label class="check"><input id="mkdir" type="checkbox">如果子目录不存在，在远端创建</label>
           </div>
-          <label class="check caution"><input type="checkbox" id="confirm-deletes">我已确认两端路径。双向同步会将一端的删除同步到另一端，请先备份重要文件。</label>
+          <div class="note">首次合并两端文件，同名时保留较新版本。空目录不会清空另一端。</div>
+          <label class="check caution"><input type="checkbox" id="confirm-deletes">我已确认路径。已同步的文件在一端删除，另一端未改动时也会删除。</label>
         </div>
-        <label class="setting-row"><span>远端自动检查间隔（秒）<small>5 至 3600 秒，本地更改由文件事件触发</small></span><input id="poll" type="number" value="15" min="5" max="3600" required></label>
+        <div class="field">
+          <label class="setting-row"><span>本机检查云端的间隔（秒）<small>5 至 3600 秒。本地改动会自动上传，不用等下一次检查。</small></span><input id="poll" type="number" value="15" min="5" max="3600" required></label>
+          <div id="poll-choices" role="group" aria-label="常用检查间隔">
+            <button type="button" data-seconds="15">15 秒</button>
+            <button type="button" data-seconds="60">1 分钟</button>
+            <button type="button" data-seconds="300">5 分钟</button>
+            <button type="button" data-seconds="900">15 分钟</button>
+          </div>
+        </div>
+        <details id="device-help">
+          <summary>如何在多台电脑上同步？</summary>
+          <p>在每台电脑上选择各自的本地目录，连接同一云端账号和文件夹。每台电脑可以单独设置检查间隔。新电脑可以从空文件夹开始。</p>
+          <p>两边内容不同且修改时间相同时，只有一边改过就保留该版本。无法区分时保留本机版本。一端删除、另一端修改时，会恢复修改过的文件。</p>
+        </details>
         <div class="notice form-error" role="alert" hidden></div>
       </div>
       <div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary" id="task-save">开始同步</button></div>
     </form>
+  </dialog>
+
+  <dialog id="device-dialog" aria-labelledby="device-title">
+    <div class="dialog-head"><h2 id="device-title">多设备同步</h2><button type="button" class="plain" aria-label="关闭" data-close><i data-icon="close"></i></button></div>
+    <div class="fields">
+      <p>在另一台 Windows 或 Mac 上打开 Rclone Sync，连接同一云端目录。</p>
+      <div class="note" id="shared-target"></div>
+      <ol class="device-steps">
+        <li>在「存储连接」登录同一个账号，连接名称可以不同。</li>
+        <li>新建任务，选择上面的云端目录。本地可选空文件夹。</li>
+        <li>分别设置每台电脑检查云端的间隔。保持程序运行，关闭主窗口后仍会在后台同步。</li>
+      </ol>
+      <p>同名文件保留较新版本。同步过的文件在一端删除后，另一端未改动时也会删除。请保持设备时钟准确。</p>
+    </div>
+    <div class="dialog-actions"><button type="button" class="primary" data-close>知道了</button></div>
   </dialog>
 
   <dialog id="auth-dialog">

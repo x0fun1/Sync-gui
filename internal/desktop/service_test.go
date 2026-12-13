@@ -275,6 +275,12 @@ func TestProtectedLocationsAndMissingRoot(t *testing.T) {
 	if err := service.SetEnabled(id, true); err == nil {
 		t.Fatal("missing root accepted")
 	}
+	if err := os.Mkdir(request.LocalRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SetEnabled(id, true); err == nil {
+		t.Fatal("empty replacement of the original directory accepted")
+	}
 	data, err := os.ReadFile(filepath.Join(target, "protected.txt"))
 	if err != nil || string(data) != "keep" {
 		t.Fatal("missing root propagated as delete")

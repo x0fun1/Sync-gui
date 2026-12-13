@@ -93,12 +93,6 @@ func (local *Local) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			if errors.Is(watcherErr, fsnotify.ErrEventOverflow) {
-				if err := local.send(ctx, syncer.Change{Path: ".", Kind: syncer.ChangeRescan, IsDir: true}); err != nil {
-					return err
-				}
-				continue
-			}
 			return watcherErr
 		case operationErr := <-local.treeErrors:
 			return operationErr
@@ -160,7 +154,7 @@ func (local *Local) addTree(root string) error {
 }
 
 func (local *Local) handleEvent(ctx context.Context, event fsnotify.Event) error {
-	if strings.HasPrefix(filepath.Base(event.Name), ".rclone-sync-part-") {
+	if syncer.IsInternalPath(filepath.Base(event.Name)) {
 		return nil
 	}
 	cleanPath, err := filepath.Abs(event.Name)

@@ -43,8 +43,23 @@ function updateTaskDestination() {
   byId("remote-root").required = Boolean(local);
   byId("remote-root").placeholder = local ? "填写另一目录的本地绝对路径" : "例如 Documents/Work，留空使用根目录";
   byId("pick-remote-dir").hidden = !local;
+  byId("device-help").hidden = local;
   byId("task-save").textContent = remote ? "开始双向同步" : "保存草稿";
 }
+
+function updatePollChoices() {
+  for (const choice of byId("poll-choices").children) {
+    choice.setAttribute("aria-pressed", String(Number(choice.dataset.seconds) === byId("poll").valueAsNumber));
+  }
+}
+
+byId("poll").addEventListener("input", updatePollChoices);
+byId("poll-choices").addEventListener("click", (event) => {
+  const seconds = event.target.closest("button")?.dataset.seconds;
+  if (!seconds) return;
+  byId("poll").value = seconds;
+  updatePollChoices();
+});
 
 function openTask(draft, remoteName) {
   byId("task-form").reset();
@@ -57,10 +72,13 @@ function openTask(draft, remoteName) {
   byId("task-name").value = draft?.name || "";
   byId("local-root").value = draft?.localRoot || "";
   byId("poll").value = draft?.remotePollSeconds || 15;
+  updatePollChoices();
+  byId("device-help").open = false;
   remoteOptions(byId("task-remote"), true);
   if (remoteName) byId("task-remote").value = remoteName;
   updateTaskDestination();
   if (editingTask) {
+    byId("device-help").hidden = Boolean(draft.localRemote);
     byId("immutable-roots").textContent = draft.localRoot + " ↔ " + draft.remoteRoot + "。更换同步目录请新建任务，避免沿用原目录的文件索引。";
     byId("draft-help").hidden = true;
     byId("task-destination").hidden = true;
@@ -70,6 +88,18 @@ function openTask(draft, remoteName) {
   }
   showDialog(taskDialog);
 }
+
+actions.devices = (id) => {
+  const task = statusData.tasks.find((item) => item.id === id);
+  if (!task || task.localRemote || task.draft) return;
+  const folder = task.remoteRoot.slice(task.remoteRoot.indexOf(":") + 1);
+  byId("shared-target").replaceChildren(
+    el("b", "", (providerLabels[task.provider] || task.provider) + " · " + task.name),
+    el("div", "", "云端目录　" + (folder || "根目录")),
+    el("div", "", "本机每 " + pollDuration(task.remotePollSeconds) + " 检查一次"),
+  );
+  byId("device-dialog").showModal();
+};
 
 byId("task-remote").addEventListener("change", updateTaskDestination);
 actions["test-directory"] = async () => {

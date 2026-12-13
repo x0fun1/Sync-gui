@@ -110,10 +110,27 @@ func (options Options) Providers(ctx context.Context) ([]Provider, error) {
 type FSInfo struct {
 	Name     string
 	Root     string
+	Hashes   []string
 	Features struct {
 		IsLocal  bool
 		SlowHash bool
 	}
+}
+
+type hashSupport struct {
+	algorithm string
+	fast      bool
+}
+
+func (info FSInfo) hashing() hashSupport {
+	for _, name := range []string{"md5", "sha1", "sha256"} {
+		for _, supported := range info.Hashes {
+			if strings.EqualFold(strings.ReplaceAll(supported, "-", ""), name) {
+				return hashSupport{algorithm: name, fast: !info.Features.IsLocal && !info.Features.SlowHash}
+			}
+		}
+	}
+	return hashSupport{}
 }
 
 func (client *Client) FSInfo(ctx context.Context, remote string) (FSInfo, error) {
@@ -125,7 +142,7 @@ func (client *Client) FSInfo(ctx context.Context, remote string) (FSInfo, error)
 	if err = json.Unmarshal(data, &result); err != nil || result.Name == "" {
 		return result, errors.New("无法识别远端存储类型")
 	}
-	client.fastHashes.Store(remote, !result.Features.IsLocal && !result.Features.SlowHash)
+	client.hashes.Store(remote, result.hashing())
 	return result, nil
 }
 

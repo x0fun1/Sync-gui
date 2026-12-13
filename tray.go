@@ -64,7 +64,7 @@ func (app *App) trayReady() {
 		line := fmt.Sprintf("共 %d 个任务 · %d 个运行中", len(status.Tasks), len(status.Running))
 		if len(status.Active) > 0 {
 			for _, item := range status.Active {
-				action := map[string]string{"upload": "上传", "download": "下载", "conflict": "保留冲突", "deleteRemote": "同步删除", "deleteLocal": "同步删除"}[item.Action]
+				action := map[string]string{"upload": "上传", "download": "下载", "deleteRemote": "同步删除", "deleteLocal": "同步删除"}[item.Action]
 				line = action + " · " + item.Path
 				break
 			}

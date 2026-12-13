@@ -22,7 +22,7 @@ func TestProviderHashAgreement(t *testing.T) {
 		if err != nil || !sameContent(local, remote) {
 			t.Fatalf("mismatch for %s: %v", algorithm, err)
 		}
-		if !sameVersion(remote, RemoteSnapshot(3, 99, "id", nil)) {
+		if !SameVersion(remote, RemoteSnapshot(3, 99, "id", nil)) {
 			t.Fatalf("metadata poll differs for %s", algorithm)
 		}
 	}

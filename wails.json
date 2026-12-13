@@ -6,7 +6,7 @@
   "info": {
     "companyName": "Rclone Sync",
     "productName": "Rclone Sync",
-    "productVersion": "0.2.0",
+    "productVersion": "1.0.0",
     "comments": "双向文件夹同步",
     "copyright": ""
   }

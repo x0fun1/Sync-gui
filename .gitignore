@@ -4,6 +4,10 @@
 !/build/windows/
 /build/windows/*
 !/build/windows/info.json
+!/build/windows/icon.ico
+!/build/windows/installer/
+/build/windows/installer/*
+!/build/windows/installer/project.nsi
 /output/
 /.playwright-cli/
 /frontend/wailsjs/

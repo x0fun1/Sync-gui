@@ -56,7 +56,7 @@ func Open(parent context.Context, root string) (*Service, error) {
 	service := &Service{
 		ctx: ctx, cancel: cancel, root: root, store: store, settings: settings,
 		runners: map[string]func(){}, changed: make(chan struct{}, 1),
-		view: Status{Running: map[string]bool{}, Issues: map[string]string{}, Active: map[string]Transfer{}, Busy: "正在检测 Rclone", Download: -1},
+		view: Status{Running: map[string]bool{}, Checked: map[string]time.Time{}, Issues: map[string]string{}, Active: map[string]Transfer{}, Busy: "正在检测 Rclone", Download: -1},
 	}
 	return service, nil
 }
@@ -180,7 +180,8 @@ func (service *Service) startTask(task model.Task) error {
 	if err := service.checkProvider(remote.Type); err != nil {
 		return err
 	}
-	if err := syncer.CheckRoot(task.LocalRoot); err != nil {
+	needsIdentity := task.LocalDirectoryID == "" || (task.LocalRemote != "" && task.RemoteDirectoryID == "")
+	if err := task.BindDirectories(); err != nil {
 		return err
 	}
 	if service.client == nil {
@@ -205,18 +206,17 @@ func (service *Service) startTask(task model.Task) error {
 			}
 		}
 	}
+	if needsIdentity {
+		if err := service.store.AdoptDirectories(service.ctx, task); err != nil {
+			return err
+		}
+	}
 	syncEngine := &engine.Engine{
 		Store: service.store, Remote: service.client, Settings: service.settings,
 		StableInterval: 160 * time.Millisecond,
-		OnQueue:        service.notify, OnTransfer: service.transfer, OnScan: service.scanned,
+		OnQueue:        service.notify, OnTransfer: service.transfer, OnScan: service.scanned, OnLocalReady: service.localReady,
 		OnError: func(task model.Task, operation string, err error) {
 			service.issue(task.ID, errors.New(operation+" · "+err.Error()))
-		},
-		OnConflict: func(task model.Task, file, copyPath string) {
-			if copyPath == "" {
-				copyPath = "已保留本地版本"
-			}
-			service.record("conflict", task.Name, file, copyPath)
 		},
 	}
 	runCtx, cancel := context.WithCancel(service.ctx)
@@ -265,6 +265,7 @@ func (service *Service) stopTask(id string) {
 	}
 	service.mu.Lock()
 	delete(service.view.Running, id)
+	delete(service.view.Checked, id)
 	delete(service.view.Issues, id)
 	service.mu.Unlock()
 	if len(service.runners) == 0 && service.client != nil {

@@ -9,7 +9,7 @@ const titles = {
 };
 const transfers = {
   upload: ["上传", "upload"], download: ["下载", "download"], deleteLocal: ["删除本地文件", "trash"],
-  deleteRemote: ["删除远端文件", "trash"], conflict: ["保留冲突", "alert"], error: ["操作失败", "alert"],
+  deleteRemote: ["删除远端文件", "trash"], error: ["操作失败", "alert"],
   task: ["同步任务", "sync"], auth: ["存储认证", "key"], install: ["安装引擎", "cube"],
   connection: ["管理连接", "cloud"],
   settings: ["偏好设置", "settings"], cancel: ["已取消", "close"], pending: ["等待传输", "clock"],
@@ -159,6 +159,10 @@ function checklist() {
   return list;
 }
 
+function pollDuration(seconds) {
+  return seconds % 60 === 0 ? (seconds / 60) + " 分钟" : seconds + " 秒";
+}
+
 function taskCard(task) {
   const { running, issues, active, queue } = statusData;
   const started = running[task.id];
@@ -181,9 +185,14 @@ function taskCard(task) {
       icon("sync"), block("path", icon("cloud"), el("span", "", task.remoteRoot || "待选择存储连接"))));
   if (issue) row.append(el("div", "task-warning", issue));
   if (!task.draft) {
+    const last = statusData.checked?.[task.id];
+    const checked = last ? "上次检查 " + new Date(last).toLocaleTimeString("zh-CN", { hour12: false }) : "等待首次检查";
     const previous = describeTime(task.lastSuccessfulSyncAt);
-    row.append(block("task-foot", el("small", "", "远端每 " + task.remotePollSeconds + " 秒检查"),
-      el("small", "grow", working ? transfers[working.action][0] + " · " + working.path : previous ? "最近完成 " + previous : "等待首次同步")));
+    const detail = el("small", "grow", working ? transfers[working.action][0] + " · " + working.path :
+      started ? checked : previous ? "最近同步 " + previous : "尚未同步");
+    if (previous) detail.title = "最近同步 " + previous;
+    row.append(block("task-foot", el("small", "", "每 " + pollDuration(task.remotePollSeconds) + " 检查云端"),
+      !task.localRemote && button("多设备同步", "devices", "sync", "link", task.id), detail));
   }
   return row;
 }

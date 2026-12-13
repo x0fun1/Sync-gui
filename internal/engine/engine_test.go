@@ -160,68 +160,149 @@ func waitForChange(t *testing.T, ctx context.Context, changes <-chan syncer.Chan
 	}
 }
 
-func TestDivergentInitialFilesArePreserved(t *testing.T) {
+func integrationPair(t *testing.T) (*Engine, model.Task) {
+	t.Helper()
 	binary, err := exec.LookPath("rclone")
 	if err != nil {
 		t.Skip("rclone executable is not installed")
 	}
-	workspace := t.TempDir()
-	localRoot := filepath.Join(workspace, "local")
-	remoteRoot := filepath.Join(workspace, "remote")
-	if err := os.MkdirAll(localRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(remoteRoot, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(localRoot, "shared.txt"), []byte("local version"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(remoteRoot, "shared.txt"), []byte("remote version"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	task, err := model.NewTask("Conflict", localRoot, remoteRoot)
+	local, remote, root := t.TempDir(), t.TempDir(), t.TempDir()
+	task, err := model.NewTask("Archives", local, remote)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := state.Open(filepath.Join(workspace, "state.db"))
+	task.LocalRemote = remote
+	store, err := state.Open(filepath.Join(root, "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
-	if err := store.SaveTask(context.Background(), task); err != nil {
+	t.Cleanup(func() { store.Close() })
+	if err := store.SaveTask(t.Context(), task); err != nil {
 		t.Fatal(err)
 	}
-	client, err := rclone.Start(context.Background(), rclone.Options{Binary: binary, ConfigPath: filepath.Join(workspace, "rclone.conf")})
+	client, err := rclone.Start(t.Context(), rclone.Options{Binary: binary, ConfigPath: filepath.Join(root, "rclone.conf")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	t.Cleanup(func() { client.Close() })
+	return newTestEngine(store, client), task
+}
 
-	conflicts := make(chan string, 1)
-	engine := newTestEngine(store, client)
-	engine.OnConflict = func(_ model.Task, _, conflictPath string) {
-		select {
-		case conflicts <- conflictPath:
-		default:
+func writeVersion(t *testing.T, root, relative, contents string, modified time.Time) string {
+	t.Helper()
+	location := filepath.Join(root, filepath.FromSlash(relative))
+	if err := os.MkdirAll(filepath.Dir(location), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(location, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(location, modified, modified); err != nil {
+		t.Fatal(err)
+	}
+	return location
+}
+
+func TestNewestFileWinsWithoutExtraCopies(t *testing.T) {
+	eng, task := integrationPair(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	const corpus = "linguistic corpus material/government report/cooked/re_ch/24ch.txt"
+	old := time.Date(2024, 11, 5, 5, 0, 0, 0, time.UTC)
+	recent := old.Add(2 * time.Minute)
+	wants := map[string]string{}
+	for _, tc := range []struct {
+		key, local, remote    string
+		localTime, remoteTime time.Time
+		want                  string
+	}{
+		{corpus, "local", "cloud", old, recent, "cloud"},
+		{"local.txt", "local", "cloud", recent, old, "local"},
+		{"same.txt", "local", "cloud", recent, recent, "local"},
+		{"same-content.txt", "shared", "shared", old, recent, "shared"},
+		{"old-baseline.txt", "local", "cloud", old, recent, "cloud"},
+		{"unrelated.conflict-topic.txt", "local", "cloud", recent, old, "local"},
+	} {
+		left := writeVersion(t, task.LocalRoot, tc.key, tc.local, tc.localTime)
+		writeVersion(t, task.RemoteRoot, tc.key, tc.remote, tc.remoteTime)
+		if tc.key == "old-baseline.txt" {
+			local, err := syncer.LocalSnapshot(ctx, left, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			remote, err := eng.remoteSnapshot(ctx, task, tc.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := eng.Store.SaveBaseline(ctx, task.ID, tc.key, syncer.Baseline{Local: local, Remote: remote}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wants[tc.key] = tc.want
+	}
+	legacy := "linguistic corpus material/government report/cooked/re_ch/24ch.conflict-3d984e52.txt"
+	legacyFile := writeVersion(t, task.LocalRoot, legacy, "previous copy", old)
+	if err := eng.Store.Enqueue(ctx, task.ID, syncer.Change{Path: legacy, Kind: syncer.ChangeUpsert}); err != nil {
+		t.Fatal(err)
+	}
+	var changesMu sync.Mutex
+	transfers := make(map[string]int)
+	eng.OnTransfer = func(_ model.Task, key string, _ syncer.Action, done bool, err error) {
+		if done && err == nil {
+			changesMu.Lock()
+			transfers[key]++
+			changesMu.Unlock()
 		}
 	}
-	runEngine := startEngine(t, engine)
-	defer runEngine.stop(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	var conflictPath string
-	select {
-	case conflictPath = <-conflicts:
-	case <-ctx.Done():
-		t.Fatalf("conflict was not reported: %v", runEngine.lastError())
+	for run := 0; run < 2; run++ {
+		runner := startEngine(t, eng)
+		waitFor(t, ctx, func() bool {
+			for key, want := range wants {
+				if !fileContains(filepath.Join(task.LocalRoot, key), want) || !fileContains(filepath.Join(task.RemoteRoot, key), want) {
+					return false
+				}
+				base, ok, err := eng.Store.LoadBaseline(ctx, task.ID, key)
+				if err != nil || !ok || base.Diverged() || base.Local.ContentID == "" || base.Remote.ContentID != base.Local.ContentID {
+					return false
+				}
+			}
+			q, err := eng.Store.Queue(ctx, task.ID, 100)
+			return err == nil && len(q) == 0
+		}, runner.lastError)
+		time.Sleep(250 * time.Millisecond)
+		runner.stop(t)
 	}
-	if !fileContains(filepath.Join(localRoot, "shared.txt"), "local version") {
-		t.Fatal("local version was overwritten")
+	if !fileContains(legacyFile, "previous copy") {
+		t.Fatal("lost a historical copy")
 	}
-	if !fileContains(filepath.Join(localRoot, filepath.FromSlash(conflictPath)), "remote version") {
-		t.Fatalf("remote version was not preserved at %q", conflictPath)
+	for _, root := range []string{task.LocalRoot, task.RemoteRoot} {
+		err := filepath.WalkDir(root, func(location string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			relative, err := filepath.Rel(root, location)
+			if _, ok := wants[filepath.ToSlash(relative)]; !ok && location != legacyFile {
+				t.Errorf("unexpected copy: %s", relative)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	changesMu.Lock()
+	defer changesMu.Unlock()
+	for key := range wants {
+		want := 1
+		if key == "same-content.txt" {
+			want = 0
+		}
+		if transfers[key] != want {
+			t.Errorf("%q transfers=%d, want %d", key, transfers[key], want)
+		}
+	}
+	if transfers[legacy] != 0 {
+		t.Fatal("old generated copy was uploaded")
 	}
 }
 

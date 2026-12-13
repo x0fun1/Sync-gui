@@ -2,6 +2,9 @@ package state
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -337,4 +340,87 @@ func openTestStore(t *testing.T) (*Store, model.Task) {
 		}
 	})
 	return store, task
+}
+
+func TestLegacyTaskAdoption(t *testing.T) {
+	for _, empty := range []bool{true, false} {
+		t.Run(fmt.Sprintf("empty=%t", empty), func(t *testing.T) {
+			store, task := openTestStore(t)
+			ctx := t.Context()
+			task.LocalDirectoryID = ""
+			if err := store.SaveTask(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			if !empty {
+				if err := os.WriteFile(filepath.Join(task.LocalRoot, "24ch.txt"), []byte("data"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			base := syncer.Baseline{Local: syncer.Snapshot{Exists: true, Version: "local:4:5", ContentID: "md5:old"}, Remote: syncer.RemoteSnapshot(4, 6, "id", nil)}
+			for _, key := range []string{"24ch.txt", "other.txt"} {
+				if err := store.SaveBaseline(ctx, task.ID, key, base); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hash := sha256.Sum256([]byte(base.Remote.Version))
+			copyName := fmt.Sprintf("24ch.conflict-%x-3.txt", hash[:4])
+			if err := store.Enqueue(ctx, task.ID, syncer.Change{Path: copyName, Kind: syncer.ChangeUpsert}); err != nil {
+				t.Fatal(err)
+			}
+			if err := task.BindDirectories(); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.AdoptDirectories(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := store.LoadBaseline(ctx, task.ID, "24ch.txt"); err != nil || ok {
+				t.Fatal("conflict was left marked synchronized")
+			}
+			if _, ok, err := store.LoadBaseline(ctx, task.ID, "other.txt"); err != nil || ok == empty {
+				t.Fatal("unrelated records were mishandled")
+			}
+			if err := store.SaveBaseline(ctx, task.ID, "24ch.txt", base); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.AdoptDirectories(ctx, task); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := store.LoadBaseline(ctx, task.ID, "24ch.txt"); err != nil || !ok {
+				t.Fatal("upgrade ran twice")
+			}
+		})
+	}
+}
+
+func TestRemoveAdjacentStaleEntriesAndSubtree(t *testing.T) {
+	store, task := openTestStore(t)
+	ctx := t.Context()
+	var entries []RemoteEntry
+	for i := 0; i < 32; i++ {
+		record := RemoteEntry{Path: fmt.Sprintf("docs/%02d.txt", i), Snapshot: syncer.RemoteSnapshot(4, 5, "", nil)}
+		entries = append(entries, record)
+	}
+	if err := store.RecordRemoteEntries(ctx, task.ID, 1, entries); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.QueueRemoteChanges(ctx, task.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range entries {
+		if ok, err := store.RemoteListed(ctx, task.ID, record.Path); err != nil || ok {
+			t.Fatalf("stale key %s", record.Path)
+		}
+	}
+	for _, key := range []string{"docs/a", "docs/b/c", "docs2/a", "other/docs/a"} {
+		if err := store.SaveBaseline(ctx, task.ID, key, syncer.Baseline{Local: entries[0].Snapshot, Remote: entries[0].Snapshot}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.EnqueueSubtreeDelete(ctx, task.ID, "docs"); err != nil {
+		t.Fatal(err)
+	}
+	queue, err := store.Queue(ctx, task.ID, 10)
+	if err != nil || len(queue) != 2 || queue[0].Path != "docs/a" || queue[1].Path != "docs/b/c" {
+		t.Fatalf("unexpected subtree %v", queue)
+	}
 }

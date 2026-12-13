@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"rclone-gui/internal/syncer"
 )
 
 var ErrRemoteNotFound = errors.New("remote object not found")
@@ -50,7 +53,7 @@ type Client struct {
 	processDone chan struct{}
 	processErr  error
 	close       sync.Once
-	fastHashes  sync.Map
+	hashes      sync.Map
 }
 
 func Start(ctx context.Context, options Options) (*Client, error) {
@@ -74,6 +77,7 @@ func Start(ctx context.Context, options Options) (*Client, error) {
 		"rcd",
 		"--rc-addr", "127.0.0.1:0", "--rc-no-auth=false",
 		"--use-json-log", "--log-level", "NOTICE",
+		"--partial-suffix", syncer.PartSuffix,
 	}
 	if options.Transfers > 0 {
 		arguments = append(arguments, "--transfers", strconv.Itoa(options.Transfers))
@@ -227,15 +231,12 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 		return errors.New("list visitor is required")
 	}
 	listOptions := map[string]any{"recurse": recursive, "noMimeType": true}
-	if _, known := client.fastHashes.Load(filesystem); !known && recursive && client.command != nil {
+	if _, known := client.hashes.Load(filesystem); !known && recursive && client.command != nil {
 		if _, err := client.FSInfo(ctx, filesystem); err != nil {
 			return err
 		}
 	}
-	if available, _ := client.fastHashes.Load(filesystem); available == true {
-		listOptions["showHash"] = true
-		listOptions["hashTypes"] = []string{"md5", "sha1", "sha256"}
-	}
+	client.setHashes(filesystem, listOptions, true)
 	parameters := map[string]any{"fs": filesystem, "remote": "", "opt": listOptions}
 	response, err := client.request(ctx, "operations/list", parameters)
 	if err != nil {
@@ -263,6 +264,9 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 		if !ok {
 			return errors.New("invalid Rclone list response key")
 		}
+		if key == "error" {
+			return errors.New("云端列表返回错误，已取消本次比对")
+		}
 		if key != "list" {
 			var ignored json.RawMessage
 			if err := decoder.Decode(&ignored); err != nil {
@@ -282,11 +286,14 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 			return errors.New("invalid Rclone list array")
 		}
 		for decoder.More() {
-			var entry Entry
-			if err := decoder.Decode(&entry); err != nil {
+			entry, err := readEntry(decoder)
+			if err != nil {
 				return err
 			}
-			if err := visit(entry); err != nil {
+			if entry == nil || entry.Path == "" {
+				return errors.New("云端列表中有无效的文件记录")
+			}
+			if err := visit(*entry); err != nil {
 				return err
 			}
 		}
@@ -306,14 +313,57 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 	return nil
 }
 
+func (client *Client) setHashes(filesystem string, options map[string]any, listing bool) {
+	value, known := client.hashes.Load(filesystem)
+	if !known {
+		if !listing {
+			options["showHash"] = true
+		}
+		return
+	}
+	hash := value.(hashSupport)
+	if hash.algorithm != "" && (!listing || hash.fast) {
+		options["showHash"] = true
+		options["hashTypes"] = []string{hash.algorithm}
+	}
+}
+
+func readEntry(decoder *json.Decoder) (*Entry, error) {
+	type fields Entry
+	var wire *struct {
+		fields
+		Modified string `json:"ModTime"`
+		Length   *int64 `json:"Size"`
+	}
+	if err := decoder.Decode(&wire); err != nil || wire == nil {
+		return nil, err
+	}
+	entry := Entry(wire.fields)
+	if wire.Length == nil && !entry.IsDir {
+		return nil, errors.New("云端文件记录缺少大小")
+	}
+	if wire.Length != nil {
+		entry.Size = *wire.Length
+	}
+	if wire.Modified != "" {
+		when, err := time.Parse(time.RFC3339Nano, wire.Modified)
+		if err != nil {
+			return nil, errors.New("云端文件修改时间无效")
+		}
+		entry.ModTime = when
+	}
+	return &entry, nil
+}
+
 func (client *Client) Stat(ctx context.Context, filesystem, relativePath string) (Entry, error) {
+	options := map[string]any{"noMimeType": true}
+	if relativePath != "" {
+		client.setHashes(filesystem, options, false)
+	}
 	response, err := client.request(ctx, "operations/stat", map[string]any{
 		"fs":     filesystem,
 		"remote": relativePath,
-		"opt": map[string]any{
-			"showHash":  true,
-			"hashTypes": []string{"md5", "sha1", "sha256"},
-		},
+		"opt":    options,
 	})
 	if err != nil {
 		return Entry{}, err
@@ -322,24 +372,62 @@ func (client *Client) Stat(ctx context.Context, filesystem, relativePath string)
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return Entry{}, decodeRCError(response)
 	}
-	var result struct {
-		Item json.RawMessage `json:"item"`
+	decoder := json.NewDecoder(response.Body)
+	invalid := errors.New("无效的 Rclone 文件状态，已停止操作")
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return Entry{}, invalid
 	}
-	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+	if key, err := decoder.Token(); err != nil || key != "item" {
+		return Entry{}, invalid
+	}
+	item, err := readEntry(decoder)
+	if err != nil {
 		return Entry{}, err
 	}
-	if string(result.Item) == "null" {
+	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
+		return Entry{}, invalid
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return Entry{}, invalid
+	}
+	if item == nil {
 		return Entry{}, ErrRemoteNotFound
 	}
-	var item Entry
-	if err := json.Unmarshal(result.Item, &item); err != nil || (!item.IsDir && item.Path == "" && item.Name == "") {
-		return Entry{}, errors.New("invalid Rclone stat response")
+	if item.Path != relativePath || (relativePath == "" && !item.IsDir) {
+		return Entry{}, invalid
 	}
-	return item, nil
+	return *item, nil
 }
 
 func (client *Client) CopyFile(ctx context.Context, sourceFS, sourcePath, destinationFS, destinationPath string) error {
 	return client.copy(ctx, sourceFS, sourcePath, destinationFS, destinationPath, false)
+}
+
+func (client *Client) HashFile(ctx context.Context, filesystem, relativePath, reference string) (string, error) {
+	algorithm, _, _ := strings.Cut(reference, ":")
+	size := map[string]int{"md5": 16, "sha1": 20, "sha256": 32}[algorithm]
+	if size == 0 {
+		return "", errors.New("不支持此文件校验算法")
+	}
+	data, err := client.call(ctx, "operations/hashsumfile", map[string]any{
+		"fs": filesystem, "remote": relativePath, "hashType": algorithm, "download": true,
+	})
+	if err != nil {
+		return "", err
+	}
+	var result struct{ Hash string }
+	if err := json.Unmarshal(data, &result); err != nil {
+		return "", err
+	}
+	value, err := hex.DecodeString(result.Hash)
+	if err != nil || len(value) != size {
+		return "", errors.New("无法校验远端文件内容")
+	}
+	return algorithm + ":" + strings.ToLower(result.Hash), nil
+}
+
+func (client *Client) CreateFile(ctx context.Context, sourceFS, sourcePath, destinationFS, destinationPath string) error {
+	return client.copy(ctx, sourceFS, sourcePath, destinationFS, destinationPath, true)
 }
 
 func (client *Client) CopyNew(ctx context.Context, sourceFS, sourcePath, destinationFS, destinationPath string) error {
@@ -349,7 +437,7 @@ func (client *Client) CopyNew(ctx context.Context, sourceFS, sourcePath, destina
 		}
 		return err
 	}
-	return client.copy(ctx, sourceFS, sourcePath, destinationFS, destinationPath, true)
+	return client.CreateFile(ctx, sourceFS, sourcePath, destinationFS, destinationPath)
 }
 
 func (client *Client) copy(ctx context.Context, sourceFS, sourcePath, destinationFS, destinationPath string, immutable bool) error {
@@ -359,9 +447,11 @@ func (client *Client) copy(ctx context.Context, sourceFS, sourcePath, destinatio
 		"dstFs":     destinationFS,
 		"dstRemote": destinationPath,
 	}
+	flags := map[string]any{"IgnoreTimes": true, "IgnoreExisting": false}
 	if immutable {
-		parameters["_config"] = map[string]any{"Immutable": true}
+		flags["Immutable"] = true
 	}
+	parameters["_config"] = flags
 	response, err := client.request(ctx, "operations/copyfile", parameters)
 	if err != nil {
 		return err

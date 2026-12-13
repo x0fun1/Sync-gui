@@ -9,7 +9,12 @@ import (
 )
 
 func TestMalformedResponseCannotSignalDeletion(t *testing.T) {
-	for _, payload := range []string{`{}`, `{"item":{}}`, `{"list":null}`, `{"list":[],"list":[]}`, `{"list":[]}{}`, `{"error":"config does not exist"}`} {
+	for _, payload := range []string{
+		`{}`, `{"item":{}}`, `{"list":null}`, `{"list":[],"list":[]}`, `{"list":[]}{}`, `{"error":"config does not exist"}`,
+		`{"list":[],"error":"partial result"}`, `{"list":[null]}`, `{"list":[{"Path":"one.txt"}]}`,
+		`{"item":null}{}`, `{"item":null,"error":"not authorized"}`, `{"item":null,"item":null}`,
+		`{"item":{"Path":"other.txt","Size":5}}`, `{"item":{"Path":"one.txt","Size":5,"ModTime":"invalid"}}`,
+	} {
 		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			if payload == `{"error":"config does not exist"}` {
 				writer.WriteHeader(500)

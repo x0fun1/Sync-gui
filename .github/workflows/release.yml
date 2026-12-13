@@ -69,6 +69,9 @@ jobs:
           if ($installer.Count -ne 1 -or $installer[0].Length -lt 1MB) { throw 'Missing or invalid NSIS installer' }
           $app = Get-Item 'build/bin/RcloneSync.exe'
           if ($app.VersionInfo.ProductName -ne 'Rclone Sync') { throw 'Unexpected Windows application metadata' }
+          $version = (Get-Content wails.json -Raw | ConvertFrom-Json).info.productVersion
+          if ($app.VersionInfo.ProductVersion -ne $version) { throw 'Incorrect application version' }
+          ./scripts/verify-windows-icons.ps1 -Executables @($app.FullName, $installer[0].FullName)
           New-Item -ItemType Directory -Path 'release-assets' | Out-Null
           Copy-Item -LiteralPath $installer[0].FullName -Destination 'release-assets/RcloneSync-windows-x64-setup.exe'
           $portable = 'release-assets/RcloneSync-windows-x64-portable.zip'
@@ -174,6 +177,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
+          prerelease=true
+          if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            test "$tag" = "v$(jq -r '.info.productVersion' wails.json)"
+            prerelease=false
+          fi
           assets=(
             release-assets/RcloneSync-windows-x64-setup.exe
             release-assets/RcloneSync-windows-x64-portable.zip
@@ -183,13 +191,17 @@ jobs:
           for asset in "${assets[@]}"; do test -s "$asset"; done
           sha256sum "${assets[@]}"
           gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --prerelease --draft --title "Rclone Sync $tag" --notes-file docs/release.md
+            --verify-tag --prerelease="$prerelease" --draft --title "Rclone Sync $tag" --notes-file docs/release.md
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
             --jq '.assets[] | [.name,.size,.state] | @tsv' > published.tsv
           test "$(wc -l < published.tsv)" -eq 4
           for asset in "${assets[@]}"; do
             grep -Fx "$(printf '%s\t%s\tuploaded' "${asset##*/}" "$(stat -c%s "$asset")")" published.tsv
           done
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
-          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets,url \
-            --jq 'select(.isDraft == false and (.assets | length == 4)) | .url' | grep '^https://github.com/'
+          if [[ "$prerelease" == true ]]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          else
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets,url \
+            | jq -er --argjson pre "$prerelease" 'select(.isDraft == false and .isPrerelease == $pre and (.assets | length == 4)) | .url'

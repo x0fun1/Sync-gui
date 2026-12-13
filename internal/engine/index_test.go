@@ -48,7 +48,7 @@ func TestIncrementalRemoteIndex(t *testing.T) {
 		remote.files = append(remote.files, rclone.Entry{Path: fmt.Sprintf("test-%03d", number), Size: int64(number), ModTime: time.Unix(100, 0)})
 	}
 	last := remote.files[snapshotBatchSize]
-	baseline := syncer.Baseline{Remote: syncer.RemoteSnapshot(last.Size, last.ModTime.UnixNano(), "", nil)}
+	baseline := syncer.Baseline{Local: syncer.Snapshot{Exists: true, Version: "local:256:100000000000"}, Remote: syncer.RemoteSnapshot(last.Size, last.ModTime.UnixNano(), "", nil)}
 	if err := store.SaveBaseline(ctx, task.ID, last.Path, baseline); err != nil {
 		t.Fatal(err)
 	}

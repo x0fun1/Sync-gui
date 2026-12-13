@@ -16,6 +16,8 @@ type Task struct {
 	ConfigPath           string    `json:"configPath,omitempty"`
 	Provider             string    `json:"provider,omitempty"`
 	LocalRemote          string    `json:"localRemote,omitempty"`
+	LocalDirectoryID     string    `json:"localDirectoryID,omitempty"`
+	RemoteDirectoryID    string    `json:"remoteDirectoryID,omitempty"`
 	ID                   string    `json:"id"`
 	Name                 string    `json:"name"`
 	LocalRoot            string    `json:"localRoot"`
@@ -70,6 +72,11 @@ func newTask(name, localRoot, remoteRoot string, draft bool) (Task, error) {
 	}
 	if err := task.Validate(); err != nil {
 		return Task{}, err
+	}
+	if !draft {
+		if err := task.BindDirectories(); err != nil {
+			return Task{}, err
+		}
 	}
 	return task, nil
 }

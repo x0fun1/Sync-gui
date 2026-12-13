@@ -10,10 +10,55 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 var ErrSnapshotChanged = errors.New("file changed while its snapshot was being read")
+
+type FileMetadata struct {
+	Size       int64
+	ModifiedNS int64
+}
+
+// Version ends in :size:unixNanoseconds. A remote ID can itself contain colons.
+func (snapshot Snapshot) Metadata() (FileMetadata, bool) {
+	if !snapshot.Exists {
+		return FileMetadata{}, false
+	}
+	v := snapshot.Version
+	last := strings.LastIndexByte(v, ':')
+	if last <= 0 {
+		return FileMetadata{}, false
+	}
+	prev := strings.LastIndexByte(v[:last], ':')
+	if prev < 0 {
+		return FileMetadata{}, false
+	}
+	size, err := strconv.ParseInt(v[prev+1:last], 10, 64)
+	if err != nil {
+		return FileMetadata{}, false
+	}
+	modified, err := strconv.ParseInt(v[last+1:], 10, 64)
+	return FileMetadata{Size: size, ModifiedNS: modified}, err == nil
+}
+
+func ModTimeNS(value time.Time) int64 {
+	if value.IsZero() {
+		return 0
+	}
+	ns := value.UnixNano()
+	if !time.Unix(0, ns).Equal(value) {
+		return 0
+	}
+	return ns
+}
+
+func LocalMetadata(info os.FileInfo) Snapshot {
+	return Snapshot{Exists: true, Version: fmt.Sprintf("local:%d:%d", info.Size(), ModTimeNS(info.ModTime()))}
+}
 
 func LocalSnapshot(ctx context.Context, fullPath string, includeContent bool) (Snapshot, error) {
 	return LocalSnapshotFor(ctx, fullPath, includeContent, "")
@@ -30,8 +75,7 @@ func LocalSnapshotFor(ctx context.Context, fullPath string, includeContent bool,
 	if !info.Mode().IsRegular() {
 		return Snapshot{}, fmt.Errorf("%s is not a regular file", fullPath)
 	}
-	version := fmt.Sprintf("local:%d:%d", info.Size(), info.ModTime().UnixNano())
-	snapshot := Snapshot{Exists: true, Version: version}
+	snapshot := LocalMetadata(info)
 	if !includeContent {
 		return snapshot, nil
 	}
@@ -55,7 +99,7 @@ func LocalSnapshotFor(ctx context.Context, fullPath string, includeContent bool,
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if latest.Size() != info.Size() || !latest.ModTime().Equal(info.ModTime()) || !latest.Mode().IsRegular() {
+	if latest.Size() != info.Size() || !latest.ModTime().Equal(info.ModTime()) || !latest.Mode().IsRegular() || !os.SameFile(info, latest) {
 		return Snapshot{}, ErrSnapshotChanged
 	}
 	snapshot.ContentID = algorithm + hex.EncodeToString(hasher.Sum(nil))
@@ -97,8 +141,12 @@ func normalizeHashName(value string) string {
 	}
 }
 
+var hashBuffers = sync.Pool{New: func() any { return new([64 * 1024]byte) }}
+
 func copyWithContext(ctx context.Context, destination io.Writer, source io.Reader) error {
-	buffer := make([]byte, 128*1024)
+	data := hashBuffers.Get().(*[64 * 1024]byte)
+	defer hashBuffers.Put(data)
+	buffer := data[:]
 	for {
 		if err := ctx.Err(); err != nil {
 			return err

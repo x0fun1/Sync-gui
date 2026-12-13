@@ -180,6 +180,9 @@ func (service *Service) SaveTask(request TaskRequest) error {
 			return err
 		}
 	}
+	if err := task.BindDirectories(); err != nil {
+		return err
+	}
 	if err := service.store.SaveTask(service.ctx, task); err != nil {
 		return err
 	}
