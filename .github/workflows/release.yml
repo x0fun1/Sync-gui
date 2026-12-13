@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 env:
-  RCLONE_VERSION: v1.76.1
-  WAILS_VERSION: v2.17.2
+  SYNC_RCLONE_VERSION: v1.76.1
+  SYNC_WAILS_VERSION: v2.17.2
 
 jobs:
   build-windows:
@@ -29,9 +29,9 @@ jobs:
       - name: Install verified Rclone for integration tests
         shell: pwsh
         run: |
-          $name = "rclone-$env:RCLONE_VERSION-windows-amd64"
+          $name = "rclone-$env:SYNC_RCLONE_VERSION-windows-amd64"
           $archive = Join-Path $env:RUNNER_TEMP "$name.zip"
-          Invoke-WebRequest "https://downloads.rclone.org/$env:RCLONE_VERSION/$name.zip" -OutFile $archive
+          Invoke-WebRequest "https://downloads.rclone.org/$env:SYNC_RCLONE_VERSION/$name.zip" -OutFile $archive
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8') {
             throw 'Invalid Rclone SHA-256'
           }
@@ -50,7 +50,7 @@ jobs:
       - name: Install Wails and NSIS
         shell: pwsh
         run: |
-          go install "github.com/wailsapp/wails/v2/cmd/wails@$env:WAILS_VERSION"
+          go install "github.com/wailsapp/wails/v2/cmd/wails@$env:SYNC_WAILS_VERSION"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content -Path $env:GITHUB_PATH -Value (Join-Path (go env GOPATH) 'bin')
           choco install nsis --yes --no-progress
@@ -104,9 +104,9 @@ jobs:
             x86_64) arch=amd64; expected=e87e6578a46f1f4fc6c47f06cc998b738c6ef4499ead8409f1a85fef63386213 ;;
             *) exit 1 ;;
           esac
-          name="rclone-$RCLONE_VERSION-osx-$arch"
+          name="rclone-$SYNC_RCLONE_VERSION-osx-$arch"
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 "https://downloads.rclone.org/$RCLONE_VERSION/$name.zip" -o "$name.zip"
+          curl -fsSL --retry 3 "https://downloads.rclone.org/$SYNC_RCLONE_VERSION/$name.zip" -o "$name.zip"
           echo "$expected  $name.zip" | shasum -a 256 -c -
           unzip -q "$name.zip" "$name/rclone"
           chmod +x "$name/rclone"
@@ -120,7 +120,7 @@ jobs:
           go test -race -count=1 -timeout=5m ./...
       - name: Install Wails CLI
         run: |
-          go install "github.com/wailsapp/wails/v2/cmd/wails@$WAILS_VERSION"
+          go install "github.com/wailsapp/wails/v2/cmd/wails@$SYNC_WAILS_VERSION"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Build macOS Universal app
         run: wails build -platform darwin/universal -clean -trimpath -s -m -skipbindings
