@@ -50,6 +50,7 @@ type PendingEvent struct {
 	ClaimedUntil time.Time         `json:"claimedUntil,omitempty"`
 	Revision     uint64            `json:"revision"`
 	LastError    string            `json:"lastError,omitempty"`
+	Blocked      bool              `json:"blocked,omitempty"`
 }
 
 type remoteRecord struct {
@@ -77,7 +78,7 @@ func Open(path string) (*Store, error) {
 		database.Close()
 		return nil, err
 	}
-	if err := store.clearClaims(); err != nil {
+	if err := store.recoverQueue(); err != nil {
 		database.Close()
 		return nil, err
 	}
@@ -88,8 +89,14 @@ func (store *Store) Close() error {
 	return store.db.Close()
 }
 
-func (store *Store) clearClaims() error {
+func (store *Store) recoverQueue() error {
 	return store.db.Update(func(tx *bolt.Tx) error {
+		upgrading := tx.Bucket(metadataBucket).Get(encodingVersionKey) == nil
+		if upgrading {
+			if err := upgradePathEncoding(tx); err != nil {
+				return err
+			}
+		}
 		root := tx.Bucket(pendingBucket)
 		return root.ForEach(func(taskID, value []byte) error {
 			if value != nil {
@@ -106,10 +113,21 @@ func (store *Store) clearClaims() error {
 				if err := json.Unmarshal(value, &item); err != nil {
 					return err
 				}
-				if item.ClaimedUntil.IsZero() {
-					return nil
+				// Retry a previously blocked name once after restarting. Wake up
+				// old failed uploads immediately if their wire spelling changed.
+				if item.ClaimedUntil.IsZero() && !item.Blocked {
+					if !upgrading || item.RetryAt.IsZero() {
+						return nil
+					}
+					wire, err := syncer.RclonePath(item.Path)
+					if err != nil || wire == item.Path {
+						return nil
+					}
 				}
 				item.ClaimedUntil = time.Time{}
+				item.Blocked = false
+				item.RetryAt = time.Time{}
+				item.LastError = ""
 				encoded, err := json.Marshal(item)
 				if err != nil {
 					return err
@@ -576,6 +594,9 @@ func (store *Store) NextWork(ctx context.Context, taskID string) (time.Time, boo
 				return err
 			}
 			due := item.RetryAt
+			if item.Blocked {
+				continue
+			}
 			if item.ClaimedUntil.After(due) {
 				due = item.ClaimedUntil
 			}
@@ -610,7 +631,7 @@ func (store *Store) Pending(ctx context.Context, taskID string, limit int, now t
 			if err := json.Unmarshal(value, &item); err != nil {
 				return err
 			}
-			if (item.RetryAt.IsZero() || !item.RetryAt.After(now)) && !item.ClaimedUntil.After(now) {
+			if !item.Blocked && (item.RetryAt.IsZero() || !item.RetryAt.After(now)) && !item.ClaimedUntil.After(now) {
 				items = append(items, item)
 			}
 		}
@@ -642,7 +663,7 @@ func (store *Store) ClaimPending(ctx context.Context, taskID string, limit int, 
 			if err := json.Unmarshal(value, &item); err != nil {
 				return err
 			}
-			if item.RetryAt.After(now) || item.ClaimedUntil.After(now) {
+			if item.Blocked || item.RetryAt.After(now) || item.ClaimedUntil.After(now) {
 				continue
 			}
 			item.ClaimedUntil = now.Add(lease).UTC()
@@ -690,7 +711,12 @@ func (store *Store) RetryPending(ctx context.Context, taskID string, item Pendin
 	return store.updatePending(ctx, taskID, item, func(bucket *bolt.Bucket, current PendingEvent) error {
 		current.Attempts++
 		current.LastError = cause.Error()
-		current.RetryAt = time.Now().Add(delay).UTC()
+		current.Blocked = errors.Is(cause, syncer.ErrPathEncoding)
+		if current.Blocked {
+			current.RetryAt = time.Time{}
+		} else {
+			current.RetryAt = time.Now().Add(delay).UTC()
+		}
 		current.ClaimedUntil = time.Time{}
 		encoded, err := json.Marshal(current)
 		if err != nil {
@@ -815,7 +841,7 @@ func enqueue(bucket *bolt.Bucket, item PendingEvent) error {
 		if err := json.Unmarshal(encoded, &current); err != nil {
 			return err
 		}
-		if current.Kind == item.Kind && current.IsDir == item.IsDir && current.ClaimedUntil.IsZero() && current.RetryAt.IsZero() {
+		if !current.Blocked && current.Kind == item.Kind && current.IsDir == item.IsDir && current.ClaimedUntil.IsZero() && current.RetryAt.IsZero() {
 			return nil
 		}
 		item.Revision = current.Revision + 1

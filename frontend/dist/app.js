@@ -13,7 +13,7 @@ const transfers = {
   task: ["同步任务", "sync"], auth: ["存储认证", "key"], install: ["安装引擎", "cube"],
   connection: ["管理连接", "cloud"],
   settings: ["偏好设置", "settings"], cancel: ["已取消", "close"], pending: ["等待传输", "clock"],
-  paused: ["已暂停", "pause"], retry: ["等待重试", "refresh"],
+  paused: ["已暂停", "pause"], retry: ["等待重试", "refresh"], blocked: ["检查文件名", "alert"],
 };
 let currentPage = "tasks";
 let statusData = { tasks: [], rclone: {}, running: {}, issues: {}, active: {}, queue: [], history: [] };
@@ -167,7 +167,7 @@ function taskCard(task) {
   const { running, issues, active, queue } = statusData;
   const started = running[task.id];
   const working = Object.entries(active).find(([key]) => key.startsWith(task.id + "/"))?.[1];
-  const pending = queue.find((item) => item.task === task.name && item.action === "retry");
+  const pending = queue.find((item) => item.task === task.name && ["retry", "blocked"].includes(item.action));
   const issue = issues[task.id] || pending?.message || "";
   const state = task.draft ? "草稿" : issue ? "需要处理" : working ? "同步中" : started ? "监听中" : task.enabled ? "等待连接" : "已暂停";
   const badge = el("span", "badge " + (issue ? "red" : started ? "ok" : ""), state);
@@ -248,7 +248,7 @@ function renderStorage() {
 
 function activityRow(item) {
   const [label, symbol] = transfers[item.action] || ["传输", "file"];
-  const tone = item.action === "error" || item.action === "retry" ? "red" : item.action === "download" ? "green" : "";
+  const tone = ["error", "retry", "blocked"].includes(item.action) ? "red" : item.action === "download" ? "green" : "";
   return block("activity-row", block("title-icon " + tone, icon(symbol)),
     block("grow", el("b", "", [label, item.path].filter(Boolean).join(" · ")),
       el("small", "", [item.task, item.message].filter(Boolean).join(" · "))), el("small", "time", describeTime(item.at)));

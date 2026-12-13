@@ -183,7 +183,7 @@ func TestClientsExchangeThroughCloud(t *testing.T) {
 	mac := newDevice(t, shared, "macclient", 300, receiver)
 	win.start(t)
 	mac.start(t)
-	const key = "Archives/语料/24ch.txt"
+	const key = "Archives/语料：参考/报告？｜24ch.txt"
 	when := time.Date(2026, 12, 13, 3, 0, 0, 0, time.FixedZone("UTC+8", 8*3600))
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -259,7 +259,7 @@ func TestClientsExchangeThroughCloud(t *testing.T) {
 		t.Fatalf("unexpected transfers after two fresh scans per client: win %v (want %v), mac %v (want %v)", win.counts(), wantWin, mac.counts(), wantMac)
 	}
 	for _, root := range []string{shared, win.task.LocalRoot, mac.task.LocalRoot} {
-		entries, err := os.ReadDir(filepath.Join(root, "Archives", "语料"))
+		entries, err := os.ReadDir(filepath.Join(root, filepath.Dir(key)))
 		if err != nil || len(entries) != 0 {
 			t.Fatalf("unexpected files after deletion: %v %v", entries, err)
 		}

@@ -135,7 +135,11 @@ func (info FSInfo) hashing() hashSupport {
 
 func (client *Client) FSInfo(ctx context.Context, remote string) (FSInfo, error) {
 	var result FSInfo
-	data, err := client.call(ctx, "operations/fsinfo", map[string]any{"fs": remote})
+	root, _, err := location(remote, "")
+	if err != nil {
+		return result, err
+	}
+	data, err := client.call(ctx, "operations/fsinfo", map[string]any{"fs": root})
 	if err != nil {
 		return result, err
 	}

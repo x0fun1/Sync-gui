@@ -90,6 +90,8 @@ func (service *Service) Status() Status {
 			state := "pending"
 			if !task.Enabled {
 				state = "paused"
+			} else if item.Blocked {
+				state = "blocked"
 			} else if !item.RetryAt.IsZero() {
 				state = "retry"
 			}
@@ -179,6 +181,14 @@ func (service *Service) record(action, task, path, message string) {
 	service.notify()
 }
 
+func (service *Service) completed(task model.Task, path string) {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if strings.HasPrefix(service.view.Issues[task.ID], path+" · ") {
+		delete(service.view.Issues, task.ID)
+	}
+}
+
 func (service *Service) transfer(task model.Task, path string, action syncer.Action, done bool, err error) {
 	label := map[syncer.Action]string{
 		syncer.ActionUpload: "upload", syncer.ActionDownload: "download", syncer.ActionDeleteLocal: "deleteLocal",
@@ -188,9 +198,6 @@ func (service *Service) transfer(task model.Task, path string, action syncer.Act
 	service.mu.Lock()
 	if done {
 		delete(service.view.Active, key)
-		if err == nil && strings.HasPrefix(service.view.Issues[task.ID], path+" · ") {
-			delete(service.view.Issues, task.ID)
-		}
 	} else {
 		service.view.Active[key] = Transfer{Task: task.Name, Path: path, Action: label, At: time.Now()}
 	}

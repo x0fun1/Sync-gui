@@ -56,13 +56,46 @@ func (service *Service) destination(name, location string) (rclone.RemoteInfo, s
 			location = path.Clean(location)
 		}
 	}
-	return remote, name + ":" + location, nil
+	return remote, location, nil
+}
+
+// A saved task root is an Rclone filesystem spec. Convert only on entry, never
+// reinterpret or rewrite roots from an earlier version when resuming a task.
+func directorySpec(remote rclone.RemoteInfo, directory string) (string, error) {
+	var err error
+	if remote.Type == "local" {
+		directory, err = rclone.LocalFilesystem(directory)
+	} else if dir := strings.Trim(directory, "/"); dir != "" {
+		key, convertErr := syncer.RclonePath(dir)
+		if convertErr != nil {
+			// A cloud path copied from another device can already be in
+			// Rclone form (for example, a colon on Windows).
+			if _, err := syncer.NativePath(dir); err != nil {
+				return "", convertErr
+			}
+			key = dir
+		}
+		directory = strings.Replace(directory, dir, key, 1)
+	}
+	if err != nil {
+		return "", err
+	}
+	return remote.Name + ":" + directory, nil
+}
+
+func (service *Service) directory(name, location string) (rclone.RemoteInfo, string, error) {
+	remote, dir, err := service.destination(name, location)
+	if err != nil {
+		return remote, "", err
+	}
+	spec, err := directorySpec(remote, dir)
+	return remote, spec, err
 }
 
 func (service *Service) CheckRemote(name, location string) error {
 	service.ops.Lock()
 	defer service.ops.Unlock()
-	_, destination, err := service.destination(name, location)
+	_, destination, err := service.directory(name, location)
 	if err != nil {
 		return err
 	}
@@ -135,7 +168,7 @@ func (service *Service) SaveTask(request TaskRequest) error {
 	if !request.ConfirmDeletes {
 		return errors.New("请先确认双向同步也会同步删除操作")
 	}
-	remote, destination, err := service.destination(request.RemoteName, request.RemotePath)
+	remote, destination, err := service.directory(request.RemoteName, request.RemotePath)
 	if err != nil {
 		return err
 	}
@@ -199,11 +232,10 @@ func localRoot(fs rclone.FSInfo) (string, error) {
 	if !fs.Features.IsLocal {
 		return "", errors.New("目标存储不再是本地目录")
 	}
-	location := strings.TrimPrefix(fs.Root, "//?/")
-	if strings.HasPrefix(location, "UNC/") {
-		location = "//" + strings.TrimPrefix(location, "UNC/")
+	location, err := rclone.NativeRoot(fs.Root)
+	if err != nil {
+		return "", err
 	}
-	location = filepath.FromSlash(location)
 	if !filepath.IsAbs(location) {
 		return "", errors.New("无法确定本地目标的实际目录")
 	}

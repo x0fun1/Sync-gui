@@ -15,6 +15,38 @@ import (
 	"rclone-gui/internal/syncer"
 )
 
+var encodingVersionKey = []byte("native-path-encoding-v1")
+
+// Older clients addressed the cloud with the literal native path. If that
+// spelling now resolves to another object, the old pair must never authorize a
+// deletion. Forget only those pairs, leaving the actual files and work intact.
+// Both startup scans will merge them using the ordinary first-sync rules.
+func upgradePathEncoding(tx *bolt.Tx) error {
+	meta := tx.Bucket(metadataBucket)
+	root := tx.Bucket(baselinesBucket)
+	if err := root.ForEach(func(taskID, value []byte) error {
+		if value != nil {
+			return nil
+		}
+		cursor := root.Bucket(taskID).Cursor()
+		for k, _ := cursor.First(); k != nil; {
+			key := string(k)
+			if wire, err := syncer.RclonePath(key); err == nil && wire == key {
+				k, _ = cursor.Next()
+				continue
+			}
+			if err := cursor.Delete(); err != nil {
+				return err
+			}
+			k, _ = cursor.Seek([]byte(key))
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return meta.Put(encodingVersionKey, []byte{1})
+}
+
 // AdoptDirectories upgrades preview tasks once, before any worker can apply a deletion.
 func (store *Store) AdoptDirectories(ctx context.Context, task model.Task) error {
 	if err := task.Validate(); err != nil {

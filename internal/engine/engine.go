@@ -55,6 +55,7 @@ type Engine struct {
 	OnChange       func(model.Task, syncer.Change)
 	OnTransfer     func(model.Task, string, syncer.Action, bool, error)
 	OnQueue        func()
+	OnComplete     func(model.Task, string)
 	OnScan         func(model.Task)
 	OnLocalReady   func(model.Task)
 	scans          sync.Map
@@ -583,6 +584,9 @@ func (engine *Engine) processTaskQueue(ctx context.Context, task model.Task, wor
 					engine.reportError(task, "完成待处理任务", err)
 				} else {
 					successful.Add(1)
+					if engine.OnComplete != nil {
+						engine.OnComplete(task, item.Path)
+					}
 				}
 				signal(workSignal)
 			}
@@ -614,6 +618,19 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 	}
 	localPath, err := syncer.LocalPath(task.LocalRoot, item.Path)
 	if err != nil {
+		return err
+	}
+	if _, err := syncer.RclonePath(item.Path); err != nil {
+		// A name which could never be addressed on the cloud was renamed
+		// or removed locally. Retire the stale queue item without looking
+		// up a different object or propagating a deletion.
+		if _, statErr := os.Lstat(localPath); errors.Is(statErr, os.ErrNotExist) {
+			if _, paired, dbErr := engine.Store.LoadBaseline(ctx, task.ID, item.Path); dbErr != nil {
+				return dbErr
+			} else if !paired {
+				return nil
+			}
+		}
 		return err
 	}
 	if task.LocalRemote != "" {

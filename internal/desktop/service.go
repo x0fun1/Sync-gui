@@ -214,7 +214,11 @@ func (service *Service) startTask(task model.Task) error {
 	syncEngine := &engine.Engine{
 		Store: service.store, Remote: service.client, Settings: service.settings,
 		StableInterval: 160 * time.Millisecond,
-		OnQueue:        service.notify, OnTransfer: service.transfer, OnScan: service.scanned, OnLocalReady: service.localReady,
+		OnQueue:        service.notify,
+		OnTransfer:     service.transfer,
+		OnScan:         service.scanned,
+		OnLocalReady:   service.localReady,
+		OnComplete:     service.completed,
 		OnError: func(task model.Task, operation string, err error) {
 			service.issue(task.ID, errors.New(operation+" · "+err.Error()))
 		},

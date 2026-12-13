@@ -33,7 +33,7 @@ func TestVerifyOnlyAtRiskFilesWithoutBackendHashes(t *testing.T) {
 	eng, task := integrationPair(t)
 	missing := &withoutHash{Remote: eng.Remote}
 	eng.Remote = missing
-	const key = "single.txt"
+	const key = "文件：验证/单个？文件.txt"
 	stamp := time.Now().Add(-24 * time.Hour).Truncate(time.Second)
 	left := writeVersion(t, task.LocalRoot, key, "AAAA", stamp)
 	right := writeVersion(t, task.RemoteRoot, key, "AAAA", stamp)

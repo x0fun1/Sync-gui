@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rclone/rclone/lib/encoder"
 	"rclone-gui/internal/syncer"
 )
 
@@ -78,6 +80,7 @@ func Start(ctx context.Context, options Options) (*Client, error) {
 		"--rc-addr", "127.0.0.1:0", "--rc-no-auth=false",
 		"--use-json-log", "--log-level", "NOTICE",
 		"--partial-suffix", syncer.PartSuffix,
+		"--local-encoding", encoder.OS.String(),
 	}
 	if options.Transfers > 0 {
 		arguments = append(arguments, "--transfers", strconv.Itoa(options.Transfers))
@@ -237,7 +240,11 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 		}
 	}
 	client.setHashes(filesystem, listOptions, true)
-	parameters := map[string]any{"fs": filesystem, "remote": "", "opt": listOptions}
+	root, _, err := location(filesystem, "")
+	if err != nil {
+		return err
+	}
+	parameters := map[string]any{"fs": root, "remote": "", "opt": listOptions}
 	response, err := client.request(ctx, "operations/list", parameters)
 	if err != nil {
 		return err
@@ -292,6 +299,9 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 			}
 			if entry == nil || entry.Path == "" {
 				return errors.New("云端列表中有无效的文件记录")
+			}
+			if err := nativeEntry(entry); err != nil {
+				return err
 			}
 			if err := visit(*entry); err != nil {
 				return err
@@ -360,9 +370,13 @@ func (client *Client) Stat(ctx context.Context, filesystem, relativePath string)
 	if relativePath != "" {
 		client.setHashes(filesystem, options, false)
 	}
+	root, key, err := location(filesystem, relativePath)
+	if err != nil {
+		return Entry{}, err
+	}
 	response, err := client.request(ctx, "operations/stat", map[string]any{
-		"fs":     filesystem,
-		"remote": relativePath,
+		"fs":     root,
+		"remote": key,
 		"opt":    options,
 	})
 	if err != nil {
@@ -393,8 +407,11 @@ func (client *Client) Stat(ctx context.Context, filesystem, relativePath string)
 	if item == nil {
 		return Entry{}, ErrRemoteNotFound
 	}
-	if item.Path != relativePath || (relativePath == "" && !item.IsDir) {
+	if item.Path != key || (relativePath == "" && !item.IsDir) {
 		return Entry{}, invalid
+	}
+	if err := nativeEntry(item); err != nil {
+		return Entry{}, err
 	}
 	return *item, nil
 }
@@ -409,8 +426,12 @@ func (client *Client) HashFile(ctx context.Context, filesystem, relativePath, re
 	if size == 0 {
 		return "", errors.New("不支持此文件校验算法")
 	}
+	root, key, err := location(filesystem, relativePath)
+	if err != nil {
+		return "", err
+	}
 	data, err := client.call(ctx, "operations/hashsumfile", map[string]any{
-		"fs": filesystem, "remote": relativePath, "hashType": algorithm, "download": true,
+		"fs": root, "remote": key, "hashType": algorithm, "download": true,
 	})
 	if err != nil {
 		return "", err
@@ -441,11 +462,19 @@ func (client *Client) CopyNew(ctx context.Context, sourceFS, sourcePath, destina
 }
 
 func (client *Client) copy(ctx context.Context, sourceFS, sourcePath, destinationFS, destinationPath string, immutable bool) error {
+	src, srcKey, err := location(sourceFS, sourcePath)
+	if err != nil {
+		return err
+	}
+	dst, dstKey, err := location(destinationFS, destinationPath)
+	if err != nil {
+		return err
+	}
 	parameters := map[string]any{
-		"srcFs":     sourceFS,
-		"srcRemote": sourcePath,
-		"dstFs":     destinationFS,
-		"dstRemote": destinationPath,
+		"srcFs":     src,
+		"srcRemote": srcKey,
+		"dstFs":     dst,
+		"dstRemote": dstKey,
 	}
 	flags := map[string]any{"IgnoreTimes": true, "IgnoreExisting": false}
 	if immutable {
@@ -458,15 +487,26 @@ func (client *Client) copy(ctx context.Context, sourceFS, sourcePath, destinatio
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return decodeRCError(response)
+		err := decodeRCError(response)
+		if errors.Is(err, ErrRemoteNotFound) {
+			if filepath.IsAbs(sourceFS) {
+				return fmt.Errorf("未找到本地源文件 %q，请检查文件名或文件是否已移动", sourcePath)
+			}
+			return fmt.Errorf("未找到云端源文件 %q，请检查文件名或文件是否已移动", sourcePath)
+		}
+		return err
 	}
 	return nil
 }
 
 func (client *Client) DeleteFile(ctx context.Context, filesystem, relativePath string) error {
+	root, key, err := location(filesystem, relativePath)
+	if err != nil {
+		return err
+	}
 	response, err := client.request(ctx, "operations/deletefile", map[string]any{
-		"fs":     filesystem,
-		"remote": relativePath,
+		"fs":     root,
+		"remote": key,
 	})
 	if err != nil {
 		return err
@@ -479,9 +519,13 @@ func (client *Client) DeleteFile(ctx context.Context, filesystem, relativePath s
 }
 
 func (client *Client) Mkdir(ctx context.Context, filesystem, relativePath string) error {
+	root, key, err := location(filesystem, relativePath)
+	if err != nil {
+		return err
+	}
 	response, err := client.request(ctx, "operations/mkdir", map[string]any{
-		"fs":     filesystem,
-		"remote": relativePath,
+		"fs":     root,
+		"remote": key,
 	})
 	if err != nil {
 		return err

@@ -17,9 +17,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"rclone-gui/internal/syncer"
 )
 
 func pikPakFixture(t *testing.T, handler http.Handler) Options {
@@ -83,6 +87,9 @@ func TestPikPakCreateAndReuseLogin(t *testing.T) {
 	const login = "qa@example.invalid"
 	const pass = " 仅测试 +&?#%/\u2603!  "
 	var signedIn, listed atomic.Int32
+	var uploaded atomic.Bool
+	const expectedName = "示例：机遇、风险与挑战？｜报告.pdf"
+	file := map[string]any{"id": "test-file", "kind": "drive#file", "name": expectedName, "phase": "PHASE_TYPE_COMPLETE", "size": "7", "links": map[string]any{}, "modified_time": "2025-01-01T00:00:00Z"}
 	endpoints := http.NewServeMux()
 	endpoints.HandleFunc("POST /v1/shield/captcha/init", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"captcha_token":"fixture-captcha","expires_in":300}`)
@@ -104,7 +111,24 @@ func TestPikPakCreateAndReuseLogin(t *testing.T) {
 			return
 		}
 		listed.Add(1)
+		if uploaded.Load() && !strings.Contains(r.URL.Query().Get("filters"), "drive#folder") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{file}})
+			return
+		}
 		_, _ = io.WriteString(w, `{"files":[]}`)
+	})
+	endpoints.HandleFunc("POST /drive/v1/files", func(w http.ResponseWriter, r *http.Request) {
+		var data struct {
+			Name, Kind, Hash string
+			Size             int64
+		}
+		if json.NewDecoder(r.Body).Decode(&data) != nil || data.Name != expectedName || data.Kind != "drive#file" || data.Hash == "" || data.Size != 7 || uploaded.Swap(true) {
+			t.Errorf("unexpected PikPak upload name %q, kind %q, size %d", data.Name, data.Kind, data.Size)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		// Emulate PikPak accepting an existing payload by content hash.
+		_ = json.NewEncoder(w).Encode(map[string]any{"file": file})
 	})
 	options := pikPakFixture(t, endpoints)
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
@@ -142,4 +166,29 @@ func TestPikPakCreateAndReuseLogin(t *testing.T) {
 	if signedIn.Load() != 1 || listed.Load() == 0 {
 		t.Fatal("existing connection did not reuse its token")
 	}
+	t.Run("upload_and_read_back_fullwidth_name", func(t *testing.T) {
+		name, err := syncer.NativePath("示例:机遇、风险与挑战?|报告.pdf")
+		if err != nil || runtime.GOOS == "windows" && name != expectedName {
+			t.Fatalf("unexpected source %q: %v", name, err)
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("example"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.CopyNew(ctx, dir, name, "qa-pikpak:", name); err != nil {
+			t.Fatal(err)
+		}
+		if !uploaded.Load() {
+			t.Fatal("PikPak did not receive the upload")
+		}
+		info, err := client.Stat(ctx, "qa-pikpak:", name)
+		if err != nil || info.Path != name || info.Size != 7 {
+			t.Fatalf("unexpected PikPak stat: %+v %v", info, err)
+		}
+		var items []Entry
+		err = client.List(ctx, "qa-pikpak:", true, func(e Entry) error { items = append(items, e); return nil })
+		if err != nil || len(items) != 1 || items[0].Path != name || items[0].Name != name {
+			t.Fatalf("unexpected PikPak list: %+v %v", items, err)
+		}
+	})
 }

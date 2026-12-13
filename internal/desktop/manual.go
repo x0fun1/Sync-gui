@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"rclone-gui/internal/rclone"
+	"rclone-gui/internal/syncer"
 )
 
 type ManualRequest struct {
@@ -34,11 +35,11 @@ func (service *Service) TransferFile(request ManualRequest) error {
 	if service.manualRunning() {
 		return errors.New("已有手动传输在执行")
 	}
-	remote, destination, err := service.destination(request.RemoteName, request.RemotePath)
+	remote, key, err := service.destination(request.RemoteName, request.RemotePath)
 	if err != nil {
 		return err
 	}
-	_, key, _ := strings.Cut(destination, ":")
+	destination := remote.Name + ":" + key
 	if key == "" || key == "/" || strings.HasSuffix(request.RemotePath, "/") {
 		return errors.New("请填写包含文件名的完整远端路径")
 	}
@@ -49,8 +50,20 @@ func (service *Service) TransferFile(request ManualRequest) error {
 		return errors.New("请勿传输配置文件或应用数据")
 	}
 	parent, name := path.Split(key)
+	toFS, err := directorySpec(remote, parent)
+	if err != nil {
+		return err
+	}
 	fromFS, fromKey := filepath.Dir(request.LocalPath), filepath.Base(request.LocalPath)
-	toFS, toKey := remote.Name+":"+parent, name
+	toKey := name
+	if remote.Type != "local" {
+		if _, err := syncer.RclonePath(name); err != nil {
+			toKey, err = syncer.NativePath(name)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	switch request.Direction {
 	case "upload":
 		info, err := os.Lstat(request.LocalPath)

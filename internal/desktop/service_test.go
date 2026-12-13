@@ -12,6 +12,8 @@ import (
 
 	"github.com/zalando/go-keyring"
 	"rclone-gui/internal/config"
+	"rclone-gui/internal/rclone"
+	"rclone-gui/internal/syncer"
 )
 
 func testService(t *testing.T) (*Service, string) {
@@ -287,15 +289,38 @@ func TestProtectedLocationsAndMissingRoot(t *testing.T) {
 	}
 }
 
+func TestDirectoryAcceptsSharedAndNativeSpelling(t *testing.T) {
+	const key = "课程:资料?/报告|1"
+	native, err := syncer.NativePath(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := rclone.RemoteInfo{Name: "qa-target", Type: "pikpak"}
+	for _, input := range []string{key, native} {
+		got, err := directorySpec(remote, "/"+input+"/")
+		if err != nil || got != "qa-target:/"+key+"/" {
+			t.Fatalf("input %q produced %q: %v", input, got, err)
+		}
+	}
+	if _, err := directorySpec(remote, "../outside"); err == nil {
+		t.Fatal("path escape accepted")
+	}
+}
+
 func TestManualFileTransfer(t *testing.T) {
 	service, _ := testService(t)
 	local, remote := t.TempDir(), t.TempDir()
 	addAlias(t, service, remote)
-	original := filepath.Join(local, "src.txt")
+	local = filepath.Join(local, "文件：来源")
+	if err := os.Mkdir(local, 0700); err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(local, "src：文件.txt")
 	if err := os.WriteFile(original, []byte("manual"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	request := ManualRequest{Direction: "upload", LocalPath: original, RemoteName: "qa-target", RemotePath: "demo.txt"}
+	const remoteName = "资料？/demo：甲｜乙.txt"
+	request := ManualRequest{Direction: "upload", LocalPath: original, RemoteName: "qa-target", RemotePath: remoteName}
 	transfer := func() {
 		t.Helper()
 		if err := service.TransferFile(request); err != nil {
@@ -308,8 +333,8 @@ func TestManualFileTransfer(t *testing.T) {
 		}
 	}
 	transfer()
-	awaitFile(t, service, filepath.Join(remote, "demo.txt"), "manual")
-	request.LocalPath = filepath.Join(local, "dst.txt")
+	awaitFile(t, service, filepath.Join(remote, remoteName), "manual")
+	request.LocalPath = filepath.Join(local, "dst？报告.txt")
 	request.Direction = "download"
 	transfer()
 	awaitFile(t, service, request.LocalPath, "manual")
@@ -322,7 +347,7 @@ func TestManualFileTransfer(t *testing.T) {
 	request.Direction = "upload"
 	request.LocalPath = original
 	transfer()
-	data, err := os.ReadFile(filepath.Join(remote, "demo.txt"))
+	data, err := os.ReadFile(filepath.Join(remote, remoteName))
 	if err != nil || string(data) != "manual" || service.Status().History[0].Action != "error" {
 		t.Fatal("overwriting upload was accepted")
 	}

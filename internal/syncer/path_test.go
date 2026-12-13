@@ -1,6 +1,9 @@
 package syncer
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestNormalizeRelativePath(t *testing.T) {
 	tests := []struct {
@@ -8,12 +11,13 @@ func TestNormalizeRelativePath(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		{input: "docs\\report.txt", want: "docs/report.txt"},
+		{input: "docs\\report.txt", want: filepath.ToSlash("docs\\report.txt")},
 		{input: "./docs/report.txt", want: "docs/report.txt"},
 		{input: "folder/../report.txt", want: "report.txt"},
 		{input: "../outside.txt", wantErr: true},
 		{input: "C:/outside.txt", wantErr: true},
 		{input: "/outside.txt", wantErr: true},
+		{input: "a:b.txt", want: "a:b.txt", wantErr: filepath.Separator == '\\'},
 		{input: "", wantErr: true},
 	}
 	for _, test := range tests {
