@@ -53,6 +53,9 @@ SectionEnd
 
 Section "uninstall"
     !insertmacro wails.setShellContext
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Rclone Sync"
+    StrCmp $0 '"$INSTDIR\${PRODUCT_EXECUTABLE}" --autostart' 0 +2
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Rclone Sync"
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
     Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
     Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"

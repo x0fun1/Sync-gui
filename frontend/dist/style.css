@@ -160,6 +160,22 @@ input:not([type=radio],[type=checkbox]), select {
 input::placeholder { color: #8290a4; opacity: 1; }
 input:focus-visible, select:focus-visible { outline: 3px solid #dce8ff; outline-offset: 0; border-color: #749fff; }
 input[type=radio], input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; margin: 2px 0 0; flex: none; accent-color: var(--primary); }
+#auto-start {
+  appearance: none; width: 44px; height: 25px; padding: 3px; border: 0;
+  margin: 0; border-radius: 20px; background: #8997ac; transition: background .15s;
+}
+#auto-start::before {
+  content: ""; display: block; width: 19px; height: 19px; background: white;
+  border-radius: 50%; box-shadow: 0 1px 3px #17284240; transition: transform .15s;
+}
+#auto-start:checked { background: var(--primary); }
+#auto-start:checked::before { transform: translateX(19px); }
+#auto-start:disabled { opacity: .65; cursor: default; }
+#startup-settings label { cursor: pointer; }
+@media (forced-colors: active) {
+  #auto-start { appearance: auto; }
+  #auto-start::before { display: none; }
+}
 .inline { gap: 10px; }
 .inline input { flex: 1; }
 .inline .link { min-width: 60px; }

@@ -3,8 +3,47 @@
 let preferences;
 let unsaved = false;
 const settingsForm = byId("settings-form");
+const autoStart = byId("auto-start");
+let startupBusy = false;
+
+async function updateStartup(change) {
+  if (startupBusy) return;
+  startupBusy = true;
+  autoStart.disabled = true;
+  const state = byId("startup-state");
+  const issue = byId("startup-issue");
+  const saving = typeof change === "boolean";
+  state.textContent = saving ? "正在保存启动设置…" : "正在读取系统启动项…";
+  issue.hidden = true;
+  try {
+    const value = saving ? await api.SetAutoStart(change) : await api.GetAutoStart();
+    autoStart.checked = value.enabled;
+    autoStart.disabled = false;
+    state.textContent = value.enabled ? "已开启 · 下次登录时自动运行" : "已关闭 · 手动打开应用后开始同步";
+    if (value.otherLocation) {
+      issue.textContent = "启动项指向另一位置的 Rclone Sync。关闭后重新开启，即可改用当前程序。";
+      issue.hidden = false;
+    }
+    if (saving) notify(value.enabled ? "已开启开机自动启动" : "已关闭开机自动启动");
+  } catch (error) {
+    if (saving) {
+      autoStart.checked = !change;
+      autoStart.disabled = false;
+    }
+    state.textContent = saving ? "未能保存启动设置" : "无法读取启动设置";
+    issue.textContent = String(error?.message || error);
+    issue.hidden = false;
+  } finally {
+    startupBusy = false;
+  }
+}
+
+autoStart.addEventListener("change", () => updateStartup(autoStart.checked));
 
 function switchTab(tab) {
+  settingsForm.hidden = tab === "startup";
+  byId("startup-settings").hidden = tab !== "startup";
+  if (tab === "startup") updateStartup();
   for (const name of ["rclone", "proxy", "performance"]) {
     byId(name + "-settings").hidden = tab !== name;
   }

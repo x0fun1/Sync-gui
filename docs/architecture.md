@@ -10,6 +10,8 @@ Windows runs the tray on its own locked thread. macOS registers the tray with th
 
 ## Configuration
 
+`internal/autostart` manages the optional per-user login item separately from sync settings. It reads the OS entry on demand and verifies writes. Windows uses the [current user Run key](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys). macOS loads a [per-user launch agent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) once at login. Only the login invocation carries `--autostart`, so a subsequent manual launch reopens the main window.
+
 `internal/config` validates paths and concurrency, resolves platform proxies and supplies the same route to the HTTP installer and child-process environments. The resolver never changes machine settings. Stored proxy credentials are accessed through the platform keychain and referenced by an opaque identifier. Proxy changes restart existing workers. System proxy discovery runs at startup, reconfiguration or an explicit detection request.
 
 `internal/rclone` pins installer archive checksums, limits downloads and extraction, and accepts one named executable. Program detection uses the selected path or a managed installation, common platform paths and PATH. The application lists remote names and types without dumping their configuration into the webview.
@@ -31,6 +33,8 @@ Connection removal shares the same staging and conflict checks. The desktop serv
 7. The engine records a new baseline only after successful processing. The queue, task definitions, last outcome, settings and scan indexes survive restart. A limited activity history is held in memory only.
 
 Each device runs its own engine, Rclone process, watcher, polling schedule and database. The shared cloud folder is the exchange point. No device registry, cloud-side database or peer-to-peer connection is required. File timestamps are compared in Unix nanoseconds using the timestamp exposed by the backend. [The merge rules](sync-rules.md) describe precision limits and offline cases.
+
+The queue, watcher, and baselines use native names with slash-separated components. File operations translate at the RC boundary with [Rclone's platform encoder](https://pkg.go.dev/github.com/rclone/rclone@v1.76.1/lib/encoder). Local filesystem roots keep their volumes. Configured remote roots are already Rclone specs. A failed round trip stops that operation. An invalid listing cannot authorize a deletion. The first database open after upgrading discards only pairs whose old literal keys would now point to different objects and wakes affected retries.
 
 File data moves through Rclone. The application reads local contents for verification of affected paths. The authenticated RC service binds to a random loopback port chosen by the child. Its credentials are supplied in the child environment. No service remains running after the final task stops. Manual transfers use a separate short-lived client with the same network configuration.
 

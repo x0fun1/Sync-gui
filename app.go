@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"rclone-gui/internal/autostart"
 	"rclone-gui/internal/config"
 	"rclone-gui/internal/desktop"
 	"rclone-gui/internal/rclone"
@@ -100,6 +101,14 @@ func (app *App) GetStatus() desktop.Status {
 		return desktop.Status{State: "error", Description: "无法打开应用数据库，请检查目录权限或其他实例 · " + err.Error()}
 	}
 	return app.service.Status()
+}
+
+func (app *App) GetAutoStart() (autostart.State, error) {
+	return autostart.Read()
+}
+
+func (app *App) SetAutoStart(enabled bool) (autostart.State, error) {
+	return autostart.Set(enabled)
 }
 
 func (app *App) Preferences() (desktop.Preferences, error) {

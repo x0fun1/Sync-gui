@@ -57,12 +57,26 @@
       <div id="history-content"></div>
     </section>
     <section id="settings" class="page" hidden>
-      <header><div><h1>设置</h1><p>Rclone Sync 1.0.0 · 管理同步引擎、连接方式和资源占用</p></div></header>
+      <header><div><h1>设置</h1><p>Rclone Sync 1.0.1 · 管理同步引擎、网络、性能和启动方式</p></div></header>
       <div class="tabs" role="group" aria-label="设置分类">
         <button data-setting="rclone" class="selected">Rclone</button>
         <button data-setting="proxy">网络代理</button>
         <button data-setting="performance">同步性能</button>
+        <button data-setting="startup">启动设置</button>
       </div>
+      <section id="startup-settings" class="card" hidden>
+        <div class="card-head">
+          <div class="title-icon"><i data-icon="power"></i></div>
+          <div class="grow"><h2><label for="auto-start">开机自动启动</label></h2><p id="startup-state" role="status">正在读取系统启动项…</p></div>
+          <input id="auto-start" type="checkbox" role="switch" aria-describedby="startup-state" disabled>
+        </div>
+        <div class="fields">
+          <div class="notice" id="startup-issue" role="alert" hidden></div>
+          <div class="setting-row"><span>登录后在托盘运行<small>不弹出主窗口。点击托盘图标可查看进度或打开同步面板。</small></span></div>
+          <div class="setting-row"><span>继续已启用的任务<small>已暂停的任务保持暂停。如果 Rclone 配置已加密，需要先在设置中解锁。</small></span></div>
+          <p class="note">开关自动保存，仅对当前用户生效。移动便携版前请先关闭，到新位置后再开启。</p>
+        </div>
+      </section>
       <form id="settings-form" novalidate>
         <div id="rclone-settings">
           <section class="card">
