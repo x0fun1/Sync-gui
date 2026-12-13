@@ -12,8 +12,8 @@ jobs:
   test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
@@ -34,16 +34,16 @@ jobs:
     needs: test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
       - uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
-          install: mingw-w64-x86_64-gcc
+          install: mingw-w64-ucrt-x86_64-gcc
       - name: Install NSIS
         shell: pwsh
         run: |
@@ -77,7 +77,7 @@ jobs:
           Copy-Item 'README.md' $packageDirectory
           Copy-Item $installer.FullName 'release-assets/RcloneSync-windows-x64-setup.exe'
           Compress-Archive -Path (Join-Path $packageDirectory '*') -DestinationPath 'release-assets/RcloneSync-windows-x64-portable.zip' -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: windows-package
           path: release-assets/*
@@ -88,8 +88,8 @@ jobs:
     needs: test
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
@@ -97,17 +97,25 @@ jobs:
         run: |
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Avoid macOS Objective-C delegate collision
+        run: bash scripts/patch-systray-macos.sh
       - name: Build macOS Universal app
         run: wails build -platform darwin/universal -clean
       - name: Package macOS Universal app
         run: |
           mkdir -p release-assets
           mkdir -p macos-installer
-          ditto -c -k --sequesterRsrc --keepParent 'build/bin/RcloneSync.app' 'release-assets/RcloneSync-macos-universal-portable.zip'
-          ditto 'build/bin/RcloneSync.app' 'macos-installer/RcloneSync.app'
+          app_path="$(find build/bin -maxdepth 1 -type d -name '*.app' -print -quit)"
+          if [ -z "$app_path" ]; then
+            echo "Wails did not produce a macOS app bundle"
+            exit 1
+          fi
+          app_name="${app_path##*/}"
+          ditto -c -k --sequesterRsrc --keepParent "$app_path" 'release-assets/RcloneSync-macos-universal-portable.zip'
+          ditto "$app_path" "macos-installer/$app_name"
           ln -s /Applications macos-installer/Applications
           hdiutil create -volname 'Rclone Sync' -srcfolder macos-installer -ov -format UDZO 'release-assets/RcloneSync-macos-universal.dmg'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: macos-universal-package
           path: release-assets/*
@@ -120,7 +128,7 @@ jobs:
       - build-macos
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: release-assets
       - name: Publish preview release
