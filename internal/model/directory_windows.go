@@ -17,5 +17,5 @@ func fileID(root string, _ os.FileInfo) (string, error) {
 	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &data); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%x:%x:%x:%x", data.VolumeSerialNumber, data.FileIndexHigh, data.FileIndexLow, data.CreationTime.Nanoseconds()), nil
+	return fmt.Sprintf("%x:%x:%x", data.VolumeSerialNumber, data.FileIndexHigh, data.FileIndexLow), nil
 }
