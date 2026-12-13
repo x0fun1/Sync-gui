@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+go mod download github.com/getlantern/systray
 module_dir="$(go list -m -f '{{.Dir}}' github.com/getlantern/systray)"
 source_file="$module_dir/systray_darwin.m"
 
