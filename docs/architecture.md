@@ -16,6 +16,10 @@ Windows runs the tray on its own locked thread. macOS registers the tray with th
 
 Rclone owns the [configuration protocol](https://rclone.org/rc/#config-create-create-the-config-for-a-remote). New connections use the full non-interactive question flow. Continuations post results over authenticated loopback RC. The state token stays in Go. A private staging directory alongside the selected config is used until the sequence finishes. The original content is checked again before replacing it. Existing sync processes stop during this workflow. A cancelled or timed-out session discards staging data.
 
+For a nonempty answer marked `IsPassword`, the wizard calls [core/obscure](https://rclone.org/rc/#core-obscure-obscures-a-string-passed-in) once before submitting `opt.result`. The full configuration state machine writes the result directly to the staged file. An option marked only `Sensitive` keeps its original value. Hidden defaults remain server-side. The UI receives a fixed diagnostic selected from the Rclone error category. Error payloads may include request arguments, so they stay out of status and history.
+
+Connection removal shares the same staging and conflict checks. The desktop service rejects stale selections, linked tasks and active manual transfers. The Rclone adapter checks named references, calls `config/delete` on the staged copy and independently reloads the list before committing. Only the selected file-backed entry may disappear. Deleting the last entry can legitimately produce an empty configuration file.
+
 ## Synchronization
 
 1. The engine starts one recursive local watcher and one remote poller per enabled task. Drafts and paused tasks do not start workers. A shared channel limits the number of concurrently processing tasks and manual file transfers.

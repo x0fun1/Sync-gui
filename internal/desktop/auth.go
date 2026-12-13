@@ -3,6 +3,8 @@ package desktop
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"rclone-gui/internal/rclone"
@@ -17,11 +19,54 @@ func (service *Service) Providers() ([]rclone.Provider, error) {
 	return service.options.Providers(service.ctx)
 }
 
+func (service *Service) DeleteRemote(name, provider, configPath string) error {
+	service.ops.Lock()
+	defer service.ops.Unlock()
+	if err := service.ready(); err != nil {
+		return err
+	}
+	remote, ok := service.info.Remote(name)
+	if !ok || provider != remote.Type || configPath != service.info.ConfigPath {
+		return errors.New("当前存储连接已变更，请重新确认")
+	}
+	if remote.Source != "file" {
+		return errors.New("此连接由环境变量提供，请在环境变量中管理")
+	}
+	if service.manualRunning() {
+		return errors.New("请等待手动传输完成或取消传输，再删除连接")
+	}
+	tasks, err := service.store.Tasks(service.ctx)
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		bound, _, _ := strings.Cut(task.RemoteRoot, ":")
+		if !task.Draft && strings.EqualFold(bound, name) && (task.ConfigPath == "" || samePath(task.ConfigPath, configPath)) {
+			return fmt.Errorf("任务“%s”仍使用此连接，请先在同步任务中移除关联任务。暂停的任务也会保留关联", task.Name)
+		}
+	}
+	service.busy("正在删除存储连接")
+	service.stopAll()
+	ctx, cancel := context.WithTimeout(service.ctx, 30*time.Second)
+	defer cancel()
+	if err := service.options.DeleteRemote(ctx, remote); err != nil {
+		service.busy("")
+		service.resume()
+		return err
+	}
+	service.reconfigure()
+	service.record("connection", "", "", "已删除连接“"+name+"”，两端文件均已保留")
+	return nil
+}
+
 func (service *Service) BeginAuth(name, provider string, reconnect bool) (rclone.AuthStep, error) {
 	service.ops.Lock()
 	defer service.ops.Unlock()
 	if err := service.ready(); err != nil {
 		return rclone.AuthStep{}, err
+	}
+	if service.manualRunning() {
+		return rclone.AuthStep{}, errors.New("请等待手动传输完成或取消传输，再配置连接")
 	}
 	if err := service.checkProvider(provider); err != nil {
 		return rclone.AuthStep{}, err

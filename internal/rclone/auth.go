@@ -2,14 +2,9 @@ package rclone
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -23,6 +18,7 @@ type Question struct {
 	Name       string    `json:"name"`
 	Help       string    `json:"help"`
 	DefaultStr string    `json:"defaultStr"`
+	HasDefault bool      `json:"hasDefault"`
 	Examples   []Example `json:"examples"`
 	Type       string    `json:"type"`
 	Required   bool      `json:"required"`
@@ -38,13 +34,11 @@ type AuthStep struct {
 }
 
 type Wizard struct {
-	client                *Client
-	dir, source, staged   string
-	fingerprint           [32]byte
-	existed               bool
+	*configEdit
 	name, provider, state string
 	reconnect             bool
 	question              *Question
+	defaultAnswer         string
 	complete              bool
 }
 
@@ -54,46 +48,20 @@ func NewWizard(ctx context.Context, options Options, name, provider string, reco
 	if !safeName.MatchString(name) || strings.TrimSpace(name) != name || strings.HasSuffix(name, ".") {
 		return nil, errors.New("连接名需要 2 至 64 个字符，可用中英文、数字、空格、点、连字符和下划线")
 	}
-	if !filepath.IsAbs(options.ConfigPath) || provider == "" {
+	if provider == "" {
 		return nil, errors.New("请选择 Rclone 配置文件和服务商")
 	}
-	target := options.ConfigPath
-	if actual, err := filepath.EvalSymlinks(target); err == nil {
-		target = actual
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	parent := filepath.Dir(target)
-	if err := os.MkdirAll(parent, 0700); err != nil {
-		return nil, err
-	}
-	dir, err := os.MkdirTemp(parent, ".rclone-sync-auth-*")
+	edit, err := stageConfig(ctx, options)
 	if err != nil {
 		return nil, err
 	}
-	wizard := &Wizard{dir: dir, source: target, staged: filepath.Join(dir, "rclone.conf"), name: name, provider: provider, reconnect: reconnect}
+	wizard := &Wizard{configEdit: edit, name: name, provider: provider, reconnect: reconnect}
 	success := false
 	defer func() {
 		if !success {
 			wizard.Close()
 		}
 	}()
-	original, exists, err := readConfig(target)
-	if err != nil {
-		return nil, err
-	}
-	wizard.fingerprint = sha256.Sum256(original)
-	wizard.existed = exists
-	if exists {
-		if err := os.WriteFile(wizard.staged, original, 0600); err != nil {
-			return nil, err
-		}
-	}
-	options.ConfigPath = wizard.staged
-	wizard.client, err = Start(ctx, options)
-	if err != nil {
-		return nil, err
-	}
 	raw, err := wizard.client.call(ctx, "config/listremotes", map[string]any{})
 	if err != nil {
 		return nil, err
@@ -118,23 +86,6 @@ func NewWizard(ctx context.Context, options Options, name, provider string, reco
 	return wizard, nil
 }
 
-func readConfig(location string) ([]byte, bool, error) {
-	file, err := os.Open(location)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	defer file.Close()
-	const limit = 16 << 20
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil || len(data) > limit {
-		return nil, false, errors.New("配置文件读取失败或超过 16 MiB")
-	}
-	return data, true, nil
-}
-
 func (wizard *Wizard) Next(ctx context.Context, answer string) (AuthStep, error) {
 	if wizard.complete {
 		return AuthStep{}, errors.New("此认证会话已结束")
@@ -147,7 +98,13 @@ func (wizard *Wizard) Next(ctx context.Context, answer string) (AuthStep, error)
 			return AuthStep{}, errors.New("认证状态无效，请重试")
 		}
 		if answer == "" {
-			answer = wizard.question.DefaultStr
+			answer = wizard.defaultAnswer
+		} else if wizard.question.IsPassword {
+			encoded, err := wizard.client.obscure(ctx, answer)
+			if err != nil {
+				return AuthStep{}, err
+			}
+			answer = encoded
 		}
 		if answer == "" && wizard.question.Required {
 			return AuthStep{Question: wizard.question, Issue: "此项必填"}, nil
@@ -161,7 +118,7 @@ func (wizard *Wizard) Next(ctx context.Context, answer string) (AuthStep, error)
 	}
 	body, err := wizard.client.call(ctx, method, args)
 	if err != nil {
-		return AuthStep{}, fmt.Errorf("配置连接失败: %w", err)
+		return AuthStep{}, err
 	}
 	var reply struct {
 		State  string
@@ -176,18 +133,72 @@ func (wizard *Wizard) Next(ctx context.Context, answer string) (AuthStep, error)
 		return AuthStep{Done: true}, nil
 	}
 	if reply.Option == nil || reply.State == "" {
+		if reply.Error != "" {
+			return AuthStep{}, errors.New(authIssue(reply.Error))
+		}
 		return AuthStep{}, errors.New("认证未完成，请检查账号和所选服务商")
 	}
 	wizard.state = reply.State
 	wizard.question = reply.Option
+	wizard.defaultAnswer = reply.Option.DefaultStr
+	reply.Option.HasDefault = wizard.defaultAnswer != ""
 	if reply.Option.IsPassword || reply.Option.Sensitive {
 		reply.Option.DefaultStr = ""
 	}
 	result := AuthStep{Question: reply.Option}
 	if reply.Error != "" {
-		result.Issue = "Rclone 未接受上一步的输入，请检查后重试"
+		result.Issue = authIssue(reply.Error)
 	}
 	return result, nil
+}
+
+func (client *Client) obscure(ctx context.Context, clear string) (string, error) {
+	body, err := client.call(ctx, "core/obscure", map[string]string{"clear": clear})
+	var result struct{ Obscured string }
+	if err != nil || json.Unmarshal(body, &result) != nil || result.Obscured == "" || result.Obscured == clear {
+		return "", errors.New("无法处理密码，请检查 Rclone 版本后重试")
+	}
+	return result.Obscured, nil
+}
+
+func authIssue(reason string) string {
+	message := strings.ToLower(reason)
+	contains := func(parts ...string) bool {
+		for _, part := range parts {
+			if strings.Contains(message, part) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case contains("failed to decode password", "did you obscure", "deobscure"):
+		return "Rclone 无法解析保存的密码，请重新输入登录密码"
+	case contains("http 407", "status 407", "proxy authentication required"):
+		return "代理认证失败，请检查代理用户名和密码"
+	case contains("proxy", "socks"):
+		return "无法通过代理连接登录服务，请检查代理设置"
+	case contains("certificate", "x509:", "tls handshake"):
+		return "无法建立安全连接，请检查系统时间、证书或代理设置"
+	case contains("timeout", "deadline exceeded", "dial tcp", "connection refused", "connection reset", "no such host", "network is unreachable"):
+		return "无法连接登录服务，请检查网络和代理设置"
+	case contains("too many requests", "rate limit", "too_many", "429"):
+		return "登录请求过于频繁，请稍后再试"
+	case contains("bad gateway", "service unavailable", "gateway timeout", "502 bad", "503 service"):
+		return "登录服务暂时不可用，请稍后重试"
+	case contains("captcha_invalid", "captcha_required", "verification_required", "verification code", "captcha token", "two-factor"):
+		return "登录验证未通过，请先在服务商官网或客户端完成安全验证，再重试"
+	case contains("access_denied", "access denied", "403", "forbidden"):
+		return "服务商拒绝授权，请检查账号权限和访问限制"
+	case contains("invalid_credentials", "invalid password", "invalid_password", "password_invalid", "wrong_password", "user_password", "username/password"):
+		return "登录失败，请核对账号和密码，或在服务商客户端检查登录限制"
+	case contains("address already in use", "only one usage of each socket address"):
+		return "授权回调端口已被占用，请结束其他授权后重试"
+	case contains("oauth", "token", "invalid_client", "invalid_grant", "unauthorized", "401"):
+		return "授权未完成，请检查客户端配置并重新授权"
+	default:
+		return "Rclone 未能完成认证，请核对服务商配置后重试"
+	}
 }
 
 func (wizard *Wizard) AuthURL(ctx context.Context) (string, error) {
@@ -209,31 +220,5 @@ func (wizard *Wizard) Commit() error {
 	if !wizard.complete {
 		return errors.New("认证尚未完成")
 	}
-	if err := wizard.client.Close(); err != nil {
-		return err
-	}
-	original, exists, err := readConfig(wizard.source)
-	if err != nil {
-		return err
-	}
-	if exists != wizard.existed || sha256.Sum256(original) != wizard.fingerprint {
-		return errors.New("认证期间原配置已被其他程序修改，为避免覆盖，请重新连接")
-	}
-	staged, err := os.Lstat(wizard.staged)
-	if err != nil || !staged.Mode().IsRegular() || staged.Size() == 0 {
-		return errors.New("未生成有效的 Rclone 配置文件")
-	}
-	if err := os.Chmod(wizard.staged, 0600); err != nil {
-		return err
-	}
-	return os.Rename(wizard.staged, wizard.source)
-}
-
-func (wizard *Wizard) Close() {
-	if wizard.client != nil {
-		_ = wizard.client.Close()
-	}
-	if wizard.dir != "" {
-		_ = os.RemoveAll(wizard.dir)
-	}
+	return wizard.commit(false)
 }

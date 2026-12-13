@@ -214,7 +214,7 @@
         </div>
         <div class="stack" id="auth-fields" hidden></div>
         <div class="notice form-error" role="alert" hidden></div>
-        <div id="auth-wait" class="note" hidden>正在等待 Rclone 响应，请在打开的浏览器中完成授权。<button class="link" type="button" data-help="oauth">重新打开授权页</button></div>
+        <div id="auth-wait" class="note" role="status" hidden><span id="auth-wait-message"></span><button id="auth-reopen" class="link" type="button" data-help="oauth">重新打开授权页</button></div>
       </div>
       <div class="dialog-actions"><button type="button" data-close>取消</button><button id="auth-next" class="primary">下一步</button></div>
     </form>

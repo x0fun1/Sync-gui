@@ -410,6 +410,11 @@ func (client *Client) call(ctx context.Context, method string, parameters any) (
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if method == "config/create" || method == "config/update" {
+			var result struct{ Error string }
+			_ = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result)
+			return nil, errors.New(authIssue(result.Error))
+		}
 		return nil, decodeRCError(response)
 	}
 	return io.ReadAll(io.LimitReader(response.Body, 4<<20))

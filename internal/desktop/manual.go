@@ -19,15 +19,20 @@ type ManualRequest struct {
 	RemotePath string `json:"remotePath"`
 }
 
+func (service *Service) manualRunning() bool {
+	select {
+	case <-service.manualDone:
+		return false
+	default:
+		return service.manualDone != nil
+	}
+}
+
 func (service *Service) TransferFile(request ManualRequest) error {
 	service.ops.Lock()
 	defer service.ops.Unlock()
-	if service.manualDone != nil {
-		select {
-		case <-service.manualDone:
-		default:
-			return errors.New("已有手动传输在执行")
-		}
+	if service.manualRunning() {
+		return errors.New("已有手动传输在执行")
 	}
 	remote, destination, err := service.destination(request.RemoteName, request.RemotePath)
 	if err != nil {

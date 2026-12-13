@@ -132,7 +132,8 @@ function fieldHint(name) {
   };
   if (name === "client_id" && provider === "drive") return "建议在 Google Cloud 中启用 Drive API，创建桌面应用类型的 OAuth 客户端，并填写客户端 ID。";
   if (name === "client_secret") return "使用自建应用时填写对应的客户端密钥。后续浏览器授权由 Rclone 完成。";
-  if (name === "user" && provider === "pikpak") return "填写 PikPak 登录账号，再按提示完成验证。";
+  if (name === "user" && provider === "pikpak") return "填写可在 PikPak 客户端使用密码登录的账号。";
+  if (name === "pass" && provider === "pikpak") return "直接输入 PikPak 登录密码。Rclone 会自动转换为配置文件所需的格式。";
   if (name === "provider" && provider === "s3") return "Amazon S3 请选择 AWS。其他兼容服务请按实际供应商选择。";
   return hints[name];
 }
@@ -174,6 +175,9 @@ async function openAuth(existing) {
   byId("auth-fields").hidden = true;
   byId("auth-next").disabled = false;
   byId("auth-title").textContent = "添加存储连接";
+  byId("remote-name").readOnly = Boolean(existing);
+  byId("provider-search").disabled = Boolean(existing);
+  byId("provider").disabled = Boolean(existing);
   byId("remote-name").required = true;
   byId("provider").required = true;
   filterProviders();
@@ -193,6 +197,7 @@ function renderQuestion(step) {
   byId("provider").required = false;
   byId("auth-title").textContent = "配置 " + byId("remote-name").value.trim();
   const fields = byId("auth-fields");
+  fields.dataset.question = question.name;
   fields.hidden = false;
   const heading = el("label", "", fieldLabels[question.name] || question.name);
   heading.htmlFor = "answer";
@@ -217,7 +222,7 @@ function renderQuestion(step) {
     answer.placeholder = question.defaultStr ? "默认值 · " + question.defaultStr : question.required ? "请输入必填项" : "留空使用默认值";
   }
   answer.id = "answer";
-  answer.required = question.required && !question.defaultStr;
+  answer.required = question.required && !question.hasDefault;
   fields.replaceChildren(block("field", heading, answer));
   if (question.type !== "bool" && !question.exclusive && examples.length) {
     const presets = el("select");
@@ -250,6 +255,10 @@ byId("auth-form").addEventListener("submit", (event) => {
   const session = authSession;
   run(byId("auth-next"), async () => {
     const answer = byId("answer");
+    const browserAuth = authActive && byId("auth-fields").dataset.question === "config_is_local" && answer?.value === "true";
+    byId("auth-wait-message").textContent = browserAuth ? "请在浏览器中完成授权。" :
+      byId("provider").value === "pikpak" ? "正在等待 PikPak 登录验证，请稍候…" : "正在等待 Rclone 响应，请稍候…";
+    byId("auth-reopen").hidden = !browserAuth;
     const waiting = setTimeout(() => {
       if (authSession === session) byId("auth-wait").hidden = false;
     }, 1800);
@@ -282,7 +291,7 @@ byId("auth-form").addEventListener("submit", (event) => {
       byId("auth-start").hidden = false;
       byId("remote-name").required = true;
       byId("provider").required = true;
-      delete authDialog.dataset.reconnect;
+      byId("auth-title").textContent = authDialog.dataset.reconnect ? "重新授权" : "添加存储连接";
       throw error;
     } finally {
       clearTimeout(waiting);

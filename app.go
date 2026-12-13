@@ -175,6 +175,13 @@ func (app *App) CheckRemote(name, location string) error {
 	return app.service.CheckRemote(name, location)
 }
 
+func (app *App) DeleteRemote(name, provider, configPath string) error {
+	if err := app.check(); err != nil {
+		return err
+	}
+	return app.service.DeleteRemote(name, provider, configPath)
+}
+
 func (app *App) SaveTask(request desktop.TaskRequest) error {
 	if err := app.check(); err != nil {
 		return err

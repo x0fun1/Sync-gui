@@ -11,6 +11,7 @@ const transfers = {
   upload: ["上传", "upload"], download: ["下载", "download"], deleteLocal: ["删除本地文件", "trash"],
   deleteRemote: ["删除远端文件", "trash"], conflict: ["保留冲突", "alert"], error: ["操作失败", "alert"],
   task: ["同步任务", "sync"], auth: ["存储认证", "key"], install: ["安装引擎", "cube"],
+  connection: ["管理连接", "cloud"],
   settings: ["偏好设置", "settings"], cancel: ["已取消", "close"], pending: ["等待传输", "clock"],
   paused: ["已暂停", "pause"], retry: ["等待重试", "refresh"],
 };
@@ -223,6 +224,14 @@ function renderStorage() {
       actions.append(button("重新授权", "reconnect", "key", "", remote.name));
     }
     actions.append(button("创建任务", "pair", "plus", "", remote.name));
+    if (remote.source === "file") {
+      const remove = button("删除连接", "delete-connection", "trash", "remove", remote.name);
+      remove.setAttribute("aria-label", "删除连接“" + remote.name + "”");
+      actions.append(remove);
+    }
+    if (statusData.busy) {
+      for (const control of actions.children) control.disabled = true;
+    }
     content.append(block("card card-head connection", block("title-icon", icon("cloud")),
       block("grow", el("h2", "", remote.name), el("p", "", remote.type + (remote.source === "environment" ? " · 环境变量" : " · 配置文件"))), actions));
   }
@@ -294,6 +303,25 @@ const actions = {
   pair: (name) => openTask(null, name),
   connect: () => openAuth(),
   reconnect: (name) => openAuth(name),
+  "delete-connection": async (name) => {
+    const { remotes, configPath } = statusData.rclone;
+    const remote = remotes?.find((item) => item.name === name && item.source === "file");
+    if (!remote) throw new Error("此连接已变更，请重新检测配置");
+    const linked = statusData.tasks.filter((task) => !task.draft && task.configPath === configPath &&
+      task.remoteRoot.startsWith(name + ":"));
+    if (linked.length) {
+      const message = "“" + name + "”仍关联" + (linked.length === 1 ? "任务“" + linked[0].name + "”" : " " + linked.length + " 个任务") +
+        "。请先移除关联任务。暂停的任务也会保留关联，移除任务不会删除文件。";
+      if (await confirmAction("连接仍在使用", message, "查看任务")) navigate("tasks");
+      return;
+    }
+    const message = "从当前 Rclone 配置文件中删除“" + name + "”（" + remote.type +
+      "）？共用此配置的其他程序将无法使用该连接。本地和云端文件都会保留，云平台授权不会被撤销。";
+    if (!await confirmAction("删除存储连接", message, "删除连接", true)) return;
+    await api.DeleteRemote(name, remote.type, configPath);
+    render(await api.GetStatus());
+    notify("已删除连接“" + name + "”，文件已保留");
+  },
   upload: () => openFile("upload"),
   download: () => openFile("download"),
   "cancel-transfer": () => api.CancelTransfer(),

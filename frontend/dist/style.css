@@ -93,6 +93,10 @@ header > button, header .actions button, .hero button { font-size: 14px; padding
 }
 .card-head { padding: 19px 23px; gap: 14px; }
 .card-head p { margin-top: 3px; font-size: 12px; }
+.connection { flex-wrap: wrap; }
+.connection .grow { min-width: 125px; }
+.connection .actions { margin-left: auto; }
+.connection button.remove { color: var(--danger); }
 .card-head + .fields { border-top: 1px solid #eaf0f6; }
 .title-icon { display: grid; place-items: center; width: 39px; height: 39px; flex: none; background: var(--soft); border-radius: 11px; color: var(--primary); }
 .title-icon .icon { width: 21px; height: 21px; }
@@ -181,11 +185,11 @@ dialog {
 }
 dialog::backdrop { background: #101f3f5c; }
 .dialog-head { border-bottom: 1px solid var(--line); padding: 16px 23px; }
-.dialog-head h2 { font-size: 18px; }
+.dialog-head h2 { font-size: 18px; overflow-wrap: anywhere; }
 .dialog-actions { background: #fff; position: sticky; bottom: 0; padding: 15px 23px; justify-content: flex-end; border-top: 1px solid var(--line); }
 dialog .fields { gap: 15px; }
 #confirm-dialog { width: 425px; }
-#confirm-text { font-size: 14px; padding: 21px 23px; line-height: 1.7; }
+#confirm-text { font-size: 14px; padding: 21px 23px; line-height: 1.7; overflow-wrap: anywhere; }
 .question-help { white-space: pre-line; max-height: 215px; overflow: auto; }
 #immutable-roots { overflow-wrap: anywhere; }
 #task-content .recent { margin-top: 24px; }

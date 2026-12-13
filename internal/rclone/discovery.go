@@ -77,14 +77,22 @@ func Probe(ctx context.Context, root string, options Options) Installation {
 		return info
 	}
 	options.ConfigPath = info.ConfigPath
-	list, err := options.command(ctx, "listremotes", "--json").Output()
-	if err != nil || json.Unmarshal(list, &info.Remotes) != nil {
-		info.Issue = "无法读取存储连接，请检查配置、解锁加密文件或升级 Rclone"
+	info.Remotes, err = options.listRemotes(ctx)
+	if err != nil {
+		info.Issue = err.Error()
 		info.Remotes = []RemoteInfo{}
-		return info
 	}
-	sort.Slice(info.Remotes, func(left, right int) bool { return info.Remotes[left].Name < info.Remotes[right].Name })
 	return info
+}
+
+func (options Options) listRemotes(ctx context.Context) ([]RemoteInfo, error) {
+	var remotes []RemoteInfo
+	list, err := options.command(ctx, "listremotes", "--json").Output()
+	if err != nil || json.Unmarshal(list, &remotes) != nil {
+		return nil, errors.New("无法读取存储连接，请检查配置、解锁加密文件或升级 Rclone")
+	}
+	sort.Slice(remotes, func(left, right int) bool { return remotes[left].Name < remotes[right].Name })
+	return remotes, nil
 }
 
 func (options Options) Providers(ctx context.Context) ([]Provider, error) {
