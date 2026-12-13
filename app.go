@@ -12,6 +12,7 @@ import (
 	"rclone-gui/internal/config"
 	"rclone-gui/internal/desktop"
 	"rclone-gui/internal/rclone"
+	"rclone-gui/internal/state"
 )
 
 type App struct {
@@ -101,6 +102,13 @@ func (app *App) GetStatus() desktop.Status {
 		return desktop.Status{State: "error", Description: "无法打开应用数据库，请检查目录权限或其他实例 · " + err.Error()}
 	}
 	return app.service.Status()
+}
+
+func (app *App) Activities(filter, query string, before uint64) (state.ActivityPage, error) {
+	if err := app.check(); err != nil {
+		return state.ActivityPage{}, err
+	}
+	return app.service.Activities(filter, query, before)
 }
 
 func (app *App) GetAutoStart() (autostart.State, error) {

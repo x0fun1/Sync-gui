@@ -702,6 +702,9 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 	}
 	switch decision.Action {
 	case syncer.ActionNoop:
+		if baseline.RemoteDeletePending && !local.Exists && !remote.Exists {
+			return engine.Store.SaveTransfer(ctx, task, item.Path, syncer.Baseline{}, syncer.ActionDeleteRemote)
+		}
 		if decision.Baseline != baseline {
 			return engine.Store.SaveBaseline(ctx, task.ID, item.Path, decision.Baseline)
 		}
@@ -713,7 +716,7 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 		if err != nil {
 			return err
 		}
-		return engine.Store.SaveBaseline(ctx, task.ID, item.Path, syncer.Baseline{Local: localAfter, Remote: remote})
+		return engine.Store.SaveTransfer(ctx, task, item.Path, syncer.Baseline{Local: localAfter, Remote: remote}, decision.Action)
 	case syncer.ActionDeleteRemote:
 		if local.Exists {
 			return ErrChangedDuringTransfer
@@ -737,17 +740,27 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 		if _, err := os.Lstat(localPath); !errors.Is(err, os.ErrNotExist) {
 			return ErrChangedDuringTransfer
 		}
-		if err := engine.Remote.DeleteFile(ctx, task.RemoteRoot, item.Path); err != nil && !errors.Is(err, rclone.ErrRemoteNotFound) {
-			return err
+		deleteErr := engine.Remote.DeleteFile(ctx, task.RemoteRoot, item.Path)
+		if deleteErr != nil && !errors.Is(deleteErr, rclone.ErrRemoteNotFound) {
+			return deleteErr
 		}
+		// Once the backend accepted the delete, keep evidence of it even if
+		// the task is paused while checking the result. A later scan must
+		// still confirm absence before recording success.
 		after, err := engine.remoteSnapshot(ctx, task, item.Path)
-		if err != nil {
+		if err != nil || after.Exists {
+			if deleteErr == nil && !baseline.RemoteDeletePending {
+				baseline.RemoteDeletePending = true
+				if saveErr := engine.Store.SaveBaseline(context.WithoutCancel(ctx), task.ID, item.Path, baseline); saveErr != nil {
+					return saveErr
+				}
+			}
+			if err == nil {
+				return ErrChangedDuringTransfer
+			}
 			return err
 		}
-		if after.Exists {
-			return ErrChangedDuringTransfer
-		}
-		return engine.Store.SaveBaseline(ctx, task.ID, item.Path, syncer.Baseline{})
+		return engine.Store.SaveTransfer(context.WithoutCancel(ctx), task, item.Path, syncer.Baseline{}, decision.Action)
 	case syncer.ActionDeleteLocal:
 		if remote.Exists {
 			return ErrChangedDuringTransfer
@@ -801,7 +814,7 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 		if err := os.Remove(localPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		return engine.Store.SaveBaseline(ctx, task.ID, item.Path, syncer.Baseline{})
+		return engine.Store.SaveTransfer(context.WithoutCancel(ctx), task, item.Path, syncer.Baseline{}, decision.Action)
 	default:
 		return fmt.Errorf("unsupported sync action %d", decision.Action)
 	}
@@ -867,7 +880,7 @@ func (engine *Engine) upload(ctx context.Context, task model.Task, relativePath,
 	if !syncer.SameMetadata(localAfter, local) {
 		return ErrChangedDuringTransfer
 	}
-	return engine.Store.SaveBaseline(ctx, task.ID, relativePath, syncer.Baseline{Local: local, Remote: remoteAfter})
+	return engine.Store.SaveTransfer(ctx, task, relativePath, syncer.Baseline{Local: local, Remote: remoteAfter}, syncer.ActionUpload)
 }
 
 func (engine *Engine) download(ctx context.Context, task model.Task, relativePath string, expectedLocal, expectedRemote syncer.Snapshot) (syncer.Snapshot, error) {

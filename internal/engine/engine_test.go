@@ -241,7 +241,8 @@ func TestNewestFileWinsWithoutExtraCopies(t *testing.T) {
 		wants[tc.key] = tc.want
 	}
 	legacy := "linguistic corpus material/government report/cooked/re_ch/24ch.conflict-3d984e52.txt"
-	legacyFile := writeVersion(t, task.LocalRoot, legacy, "previous copy", old)
+	writeVersion(t, task.LocalRoot, legacy, "previous copy", old)
+	wants[legacy] = "previous copy"
 	if err := eng.Store.Enqueue(ctx, task.ID, syncer.Change{Path: legacy, Kind: syncer.ChangeUpsert}); err != nil {
 		t.Fatal(err)
 	}
@@ -272,16 +273,13 @@ func TestNewestFileWinsWithoutExtraCopies(t *testing.T) {
 		time.Sleep(250 * time.Millisecond)
 		runner.stop(t)
 	}
-	if !fileContains(legacyFile, "previous copy") {
-		t.Fatal("lost a historical copy")
-	}
 	for _, root := range []string{task.LocalRoot, task.RemoteRoot} {
 		err := filepath.WalkDir(root, func(location string, entry os.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
 				return err
 			}
 			relative, err := filepath.Rel(root, location)
-			if _, ok := wants[filepath.ToSlash(relative)]; !ok && location != legacyFile {
+			if _, ok := wants[filepath.ToSlash(relative)]; !ok {
 				t.Errorf("unexpected copy: %s", relative)
 			}
 			return err
@@ -300,9 +298,6 @@ func TestNewestFileWinsWithoutExtraCopies(t *testing.T) {
 		if transfers[key] != want {
 			t.Errorf("%q transfers=%d, want %d", key, transfers[key], want)
 		}
-	}
-	if transfers[legacy] != 0 {
-		t.Fatal("old generated copy was uploaded")
 	}
 }
 

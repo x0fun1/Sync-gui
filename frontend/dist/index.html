@@ -53,11 +53,28 @@
       <div id="transfer-content"></div>
     </section>
     <section id="history" class="page" hidden>
-      <header><div><h1>活动记录</h1><p>保留本次运行最近 80 条记录，退出后清空</p></div></header>
-      <div id="history-content"></div>
+      <header><div><h1>活动记录</h1><p>本机保留最近 5,000 条记录，退出后仍可查看</p></div></header>
+      <div class="history-tools">
+        <select id="history-filter" aria-label="筛选操作">
+          <option value="">全部活动</option>
+          <option value="delete">全部删除</option>
+          <option value="deleteRemote">已删除云端文件</option>
+          <option value="deleteLocal">已删除本地文件</option>
+          <option value="upload">上传</option>
+          <option value="download">下载</option>
+          <option value="error">操作失败</option>
+        </select>
+        <input id="history-search" type="search" aria-label="搜索活动记录" placeholder="搜索文件名、路径或任务" autocomplete="off">
+        <div class="actions">
+          <button id="history-prev" disabled>上一页</button>
+          <small id="history-number" aria-live="polite">第 1 页</small>
+          <button id="history-next" disabled>下一页</button>
+        </div>
+      </div>
+      <div id="history-content" aria-busy="false"></div>
     </section>
     <section id="settings" class="page" hidden>
-      <header><div><h1>设置</h1><p>Rclone Sync 1.0.1 · 管理同步引擎、网络、性能和启动方式</p></div></header>
+      <header><div><h1>设置</h1><p>Rclone Sync 1.0.2 · 管理同步引擎、网络、性能和启动方式</p></div></header>
       <div class="tabs" role="group" aria-label="设置分类">
         <button data-setting="rclone" class="selected">Rclone</button>
         <button data-setting="proxy">网络代理</button>

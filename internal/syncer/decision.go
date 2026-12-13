@@ -13,6 +13,8 @@ type Snapshot struct {
 type Baseline struct {
 	Local  Snapshot
 	Remote Snapshot
+	// The backend accepted a delete but the follow-up stat was inconclusive.
+	RemoteDeletePending bool `json:"remoteDeletePending,omitempty"`
 }
 
 type Action uint8
@@ -24,6 +26,21 @@ const (
 	ActionDeleteLocal
 	ActionDeleteRemote
 )
+
+func (action Action) ActivityName() string {
+	switch action {
+	case ActionUpload:
+		return "upload"
+	case ActionDownload:
+		return "download"
+	case ActionDeleteRemote:
+		return "deleteRemote"
+	case ActionDeleteLocal:
+		return "deleteLocal"
+	default:
+		return ""
+	}
+}
 
 type Decision struct {
 	Action   Action

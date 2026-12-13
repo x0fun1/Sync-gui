@@ -68,7 +68,7 @@ func Open(path string) (*Store, error) {
 	}
 	store := &Store{db: database}
 	if err := database.Update(func(tx *bolt.Tx) error {
-		for _, bucket := range [][]byte{tasksBucket, baselinesBucket, localBucket, remoteBucket, pendingBucket, metadataBucket} {
+		for _, bucket := range [][]byte{tasksBucket, baselinesBucket, localBucket, remoteBucket, pendingBucket, metadataBucket, activitiesBucket} {
 			if _, err := tx.CreateBucketIfNotExists(bucket); err != nil {
 				return err
 			}
@@ -274,6 +274,20 @@ func (store *Store) LoadBaseline(ctx context.Context, taskID, relativePath strin
 }
 
 func (store *Store) SaveBaseline(ctx context.Context, taskID, relativePath string, baseline syncer.Baseline) error {
+	return store.saveBaseline(ctx, taskID, relativePath, baseline, nil)
+}
+
+// SaveTransfer commits the confirmed result and its activity together. A
+// replay after a crash sees the new baseline and will not record a second copy.
+func (store *Store) SaveTransfer(ctx context.Context, task model.Task, relativePath string, baseline syncer.Baseline, action syncer.Action) error {
+	label := action.ActivityName()
+	if label == "" {
+		return errors.New("invalid transfer action")
+	}
+	return store.saveBaseline(ctx, task.ID, relativePath, baseline, &Activity{Task: task.Name, Path: relativePath, Action: label})
+}
+
+func (store *Store) saveBaseline(ctx context.Context, taskID, relativePath string, baseline syncer.Baseline, activity *Activity) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -292,6 +306,11 @@ func (store *Store) SaveBaseline(ctx context.Context, taskID, relativePath strin
 		}
 		if _, err := bucket.NextSequence(); err != nil {
 			return err
+		}
+		if activity != nil {
+			if err := appendActivity(tx, *activity); err != nil {
+				return err
+			}
 		}
 		if !baseline.Local.Exists && !baseline.Remote.Exists {
 			return bucket.Delete([]byte(cleanPath))

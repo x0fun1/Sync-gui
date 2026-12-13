@@ -9,15 +9,14 @@ import (
 
 	"rclone-gui/internal/model"
 	"rclone-gui/internal/rclone"
+	"rclone-gui/internal/state"
 	"rclone-gui/internal/syncer"
 )
 
-type Transfer struct {
-	Task    string    `json:"task"`
-	Path    string    `json:"path"`
-	Action  string    `json:"action"`
-	At      time.Time `json:"at"`
-	Message string    `json:"message"`
+type Transfer = state.Activity
+
+func (service *Service) Activities(filter, query string, before uint64) (state.ActivityPage, error) {
+	return service.store.Activities(service.ctx, filter, query, before, 50)
 }
 
 type Status struct {
@@ -48,7 +47,6 @@ func (service *Service) notify() {
 func (service *Service) Status() Status {
 	service.mu.RLock()
 	result := service.view
-	result.History = append([]Transfer{}, service.view.History...)
 	result.Running = make(map[string]bool, len(service.view.Running))
 	result.Checked = make(map[string]time.Time, len(service.view.Checked))
 	result.Issues = make(map[string]string, len(service.view.Issues))
@@ -66,6 +64,12 @@ func (service *Service) Status() Status {
 		result.Active[id] = transfer
 	}
 	service.mu.RUnlock()
+	recent, err := service.store.Activities(service.ctx, "", "", 0, 12)
+	if err != nil {
+		result.Issues["history"] = "无法读取本机活动记录"
+	} else {
+		result.History = recent.Items
+	}
 	tasks, err := service.store.Tasks(service.ctx)
 	if err != nil {
 		result.State = "error"
@@ -170,13 +174,13 @@ func (service *Service) localReady(task model.Task) {
 }
 
 func (service *Service) record(action, task, path, message string) {
+	err := service.store.RecordActivity(Transfer{Task: task, Path: path, Action: action, Message: message})
 	service.mu.Lock()
-	entry := Transfer{Task: task, Path: path, Action: action, Message: message, At: time.Now()}
-	history := service.view.History
-	if len(history) >= 80 {
-		history = history[:79]
+	if err != nil {
+		service.view.Issues["history"] = "无法保存本机活动记录，请检查磁盘空间"
+	} else {
+		delete(service.view.Issues, "history")
 	}
-	service.view.History = append([]Transfer{entry}, history...)
 	service.mu.Unlock()
 	service.notify()
 }
@@ -189,22 +193,14 @@ func (service *Service) completed(task model.Task, path string) {
 	}
 }
 
-func (service *Service) transfer(task model.Task, path string, action syncer.Action, done bool, err error) {
-	label := map[syncer.Action]string{
-		syncer.ActionUpload: "upload", syncer.ActionDownload: "download", syncer.ActionDeleteLocal: "deleteLocal",
-		syncer.ActionDeleteRemote: "deleteRemote",
-	}[action]
+func (service *Service) transfer(task model.Task, path string, action syncer.Action, done bool, _ error) {
 	key := task.ID + "/" + path
 	service.mu.Lock()
 	if done {
 		delete(service.view.Active, key)
 	} else {
-		service.view.Active[key] = Transfer{Task: task.Name, Path: path, Action: label, At: time.Now()}
+		service.view.Active[key] = Transfer{Task: task.Name, Path: path, Action: action.ActivityName(), At: time.Now()}
 	}
 	service.mu.Unlock()
-	if done && err == nil {
-		service.record(label, task.Name, path, "")
-	} else {
-		service.notify()
-	}
+	service.notify()
 }

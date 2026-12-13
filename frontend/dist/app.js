@@ -113,6 +113,7 @@ function navigate(page, tab = "rclone") {
     else item.removeAttribute("aria-current");
   });
   if (page === "settings") switchTab(tab);
+  if (page === "history") resetHistory();
   renderPage();
   document.querySelector("main").scrollTop = 0;
 }
@@ -214,7 +215,8 @@ function renderTasks() {
     if (recent.length) {
       const panel = activityList("最近传输", recent);
       panel.classList.add("recent");
-      panel.firstElementChild.lastElementChild.replaceWith(button("全部记录", "history", "clock", "link"));
+      panel.firstElementChild.lastElementChild.replaceWith(block("actions",
+        button("删除记录", "deletions", "trash", "link"), button("全部记录", "history", "clock", "link")));
       content.append(panel);
     }
   }
@@ -247,11 +249,16 @@ function renderStorage() {
 }
 
 function activityRow(item) {
-  const [label, symbol] = transfers[item.action] || ["传输", "file"];
-  const tone = ["error", "retry", "blocked"].includes(item.action) ? "red" : item.action === "download" ? "green" : "";
+  const [action, symbol] = transfers[item.action] || ["传输", "file"];
+  const deletion = item.id && (item.action === "deleteRemote" || item.action === "deleteLocal");
+  const label = deletion ? (item.action === "deleteRemote" ? "已删除云端文件" : "已删除本地文件") : action;
+  const tone = deletion ? "removed" : ["error", "retry", "blocked"].includes(item.action) ? "red" : item.action === "download" ? "green" : "";
+  const at = item.id ? new Date(item.at).toLocaleString("zh-CN", {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  }) : describeTime(item.at);
   return block("activity-row", block("title-icon " + tone, icon(symbol)),
     block("grow", el("b", "", [label, item.path].filter(Boolean).join(" · ")),
-      el("small", "", [item.task, item.message].filter(Boolean).join(" · "))), el("small", "time", describeTime(item.at)));
+      el("small", "", [item.task, item.message].filter(Boolean).join(" · "))), el("small", "time", at));
 }
 
 function activityList(title, items) {
@@ -274,14 +281,70 @@ function renderTransfers() {
   if (recent.length) content.append(activityList("最近处理", recent));
 }
 
+const historyFilter = byId("history-filter");
+const historySearch = byId("history-search");
+const historyContent = byId("history-content");
+let historyCursors = [0], historyNext = 0, historyRequest = 0, historyLatest = -1, historyTimer;
+
+function resetHistory() {
+  clearTimeout(historyTimer);
+  historyNext = 0;
+  byId("history-prev").disabled = byId("history-next").disabled = true;
+  historyCursors = [0];
+  historyLatest = -1;
+  historyRequest++;
+  document.querySelector("main").scrollTop = 0;
+}
+
+async function renderHistory() {
+  const before = historyCursors[historyCursors.length - 1];
+  const latest = statusData.history[0]?.id || 0;
+  if (historyLatest !== -1 && (before || historyLatest === latest)) return;
+  historyLatest = latest;
+  const request = ++historyRequest;
+  historyContent.setAttribute("aria-busy", "true");
+  byId("history-prev").disabled = byId("history-next").disabled = true;
+  try {
+    const page = await api.Activities(historyFilter.value, historySearch.value.trim(), before);
+    if (request !== historyRequest) return;
+    historyNext = page.next;
+    const filtered = historyFilter.value || historySearch.value.trim();
+    historyContent.replaceChildren(page.items.length ? block("card", ...page.items.map(activityRow)) :
+      empty("clock", filtered ? "没有匹配的活动" : "还没有活动记录", filtered ? "试试其他操作类型或搜索词。" : "完成传输或同步删除后，具体文件会显示在这里。"));
+  } catch (error) {
+    if (request !== historyRequest) return;
+    historyNext = 0;
+    historyContent.replaceChildren(el("div", "notice", "读取活动记录失败，" + String(error?.message || error)));
+  } finally {
+    if (request === historyRequest) {
+      byId("history-number").textContent = "第 " + historyCursors.length + " 页";
+      byId("history-prev").disabled = !before;
+      byId("history-next").disabled = !historyNext;
+      historyContent.setAttribute("aria-busy", "false");
+    }
+  }
+}
+
+historyFilter.addEventListener("change", () => { resetHistory(); renderHistory(); });
+historySearch.addEventListener("input", () => {
+  resetHistory();
+  historyTimer = setTimeout(() => { if (currentPage === "history") renderHistory(); }, 200);
+});
+function turnHistoryPage(forward) {
+  if (forward) historyCursors.push(historyNext);
+  else historyCursors.pop();
+  historyLatest = -1;
+  document.querySelector("main").scrollTop = 0;
+  renderHistory();
+}
+byId("history-prev").addEventListener("click", () => turnHistoryPage(false));
+byId("history-next").addEventListener("click", () => turnHistoryPage(true));
+
 function renderPage() {
   if (currentPage === "tasks") renderTasks();
   if (currentPage === "storage") renderStorage();
   if (currentPage === "transfers") renderTransfers();
-  if (currentPage === "history") {
-    const history = statusData.history;
-    byId("history-content").replaceChildren(history.length ? activityList("本次运行", history) : empty("clock", "还没有活动记录", "完成配置、传输文件或遇到问题后，可在此查看详情"));
-  }
+  if (currentPage === "history") renderHistory();
   if (currentPage === "settings") renderEngine();
 }
 
@@ -301,7 +364,8 @@ function render(status) {
 }
 
 const actions = {
-  history: () => navigate("history"),
+  history: () => { historyFilter.value = historySearch.value = ""; navigate("history"); },
+  deletions: () => { historyFilter.value = "delete"; historySearch.value = ""; navigate("history"); },
   quit: async () => {
     if (await confirmAction("退出 Rclone Sync", "退出后会停止文件监听和传输。下次打开将自动恢复已启用的任务。", "退出程序")) await api.Quit();
   },

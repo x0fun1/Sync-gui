@@ -141,6 +141,22 @@ header > button, header .actions button, .hero button { font-size: 14px; padding
 .activity-row .title-icon { width: 33px; height: 33px; border-radius: 9px; }
 .activity-row .icon { width: 17px; height: 17px; }
 .time { flex: none; font-variant-numeric: tabular-nums; }
+.history-tools {
+  display: grid; grid-template-columns: 160px minmax(120px, 1fr) auto;
+  align-items: center; gap: 12px; background: #f6f8fc; padding: 10px 0 16px;
+  margin-top: -10px; position: sticky; top: 0; z-index: 1;
+}
+.history-tools button:disabled { cursor: default; opacity: .5; }
+.history-tools .actions { flex-wrap: nowrap; }
+.history-tools small { white-space: nowrap; }
+#history-content .activity-row:first-child { border-top: 0; }
+.activity-row .removed { color: #a95d19; background: #fff3e2; }
+.activity-row .grow { user-select: text; }
+@media (max-width: 920px) {
+  .history-tools { grid-template-columns: 145px 1fr; }
+  .history-tools .actions { grid-column: 1 / -1; justify-content: flex-end; }
+  #history-content .time { width: 90px; text-align: right; }
+}
 footer { gap: 7px; padding: 18px 1px 21px; color: #718198; font-size: 12px; }
 footer .icon { width: 16px; }
 #footer-network { margin-left: auto; text-align: right; }

@@ -30,8 +30,8 @@ func LegacySource(name string) (original, signature string) {
 
 func IsInternalPath(name string) bool {
 	base := path.Base(name)
-	return strings.HasPrefix(base, PartPrefix) || strings.HasSuffix(base, PartSuffix) ||
-		(strings.Contains(base, ".conflict-") && oldCopy.MatchString(base))
+	// Legacy conflict copies are user files. Only staging files are private.
+	return strings.HasPrefix(base, PartPrefix) || strings.HasSuffix(base, PartSuffix)
 }
 
 func NormalizeRelativePath(value string) (string, error) {
