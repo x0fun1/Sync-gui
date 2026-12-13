@@ -70,6 +70,9 @@ func (app *App) trayReady() {
 			}
 		} else if len(status.Queue) > 0 {
 			line = "待处理 · " + status.Queue[0].Path
+			if status.Queue[0].Action == "confirming" {
+				line = "等待确认 · " + status.Queue[0].Path
+			}
 		} else if len(status.History) > 0 && status.History[0].Path != "" {
 			line = "最近 · " + status.History[0].Path
 		}

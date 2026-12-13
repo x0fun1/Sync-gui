@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -28,7 +29,8 @@ var (
 )
 
 type Store struct {
-	db *bolt.DB
+	db    *bolt.DB
+	scans sync.Map // task ID -> *atomic.Uint64, successful listings in this process
 }
 
 type BaselineEntry struct {
@@ -51,6 +53,12 @@ type PendingEvent struct {
 	Revision     uint64            `json:"revision"`
 	LastError    string            `json:"lastError,omitempty"`
 	Blocked      bool              `json:"blocked,omitempty"`
+	Confirming   bool              `json:"confirming,omitempty"`
+	WaitScan     uint64            `json:"waitScan,omitempty"`
+	Checks       int               `json:"checks,omitempty"`
+	// A watcher event during a claim must survive even if a scan also
+	// requeues this path. A stale listing alone can be retired on deletion.
+	WatchRevision uint64 `json:"watchRevision,omitempty"`
 }
 
 type remoteRecord struct {
@@ -115,7 +123,11 @@ func (store *Store) recoverQueue() error {
 				}
 				// Retry a previously blocked name once after restarting. Wake up
 				// old failed uploads immediately if their wire spelling changed.
-				if item.ClaimedUntil.IsZero() && !item.Blocked {
+				if item.LastError == "文件状态与云端列表不一致，等待再次核对" {
+					item.Confirming = true
+					item.Attempts = 0
+				}
+				if item.ClaimedUntil.IsZero() && !item.Blocked && !item.Confirming {
 					if !upgrading || item.RetryAt.IsZero() {
 						return nil
 					}
@@ -125,6 +137,7 @@ func (store *Store) recoverQueue() error {
 					}
 				}
 				item.ClaimedUntil = time.Time{}
+				item.WaitScan = 0
 				item.Blocked = false
 				item.RetryAt = time.Time{}
 				item.LastError = ""
@@ -235,6 +248,7 @@ func (store *Store) DeleteTask(ctx context.Context, taskID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	store.scans.Delete(taskID)
 	return store.db.Update(func(tx *bolt.Tx) error {
 		if err := tx.Bucket(tasksBucket).Delete([]byte(taskID)); err != nil {
 			return err
@@ -274,7 +288,7 @@ func (store *Store) LoadBaseline(ctx context.Context, taskID, relativePath strin
 }
 
 func (store *Store) SaveBaseline(ctx context.Context, taskID, relativePath string, baseline syncer.Baseline) error {
-	return store.saveBaseline(ctx, taskID, relativePath, baseline, nil)
+	return store.saveBaseline(ctx, taskID, relativePath, baseline, nil, nil)
 }
 
 // SaveTransfer commits the confirmed result and its activity together. A
@@ -284,10 +298,10 @@ func (store *Store) SaveTransfer(ctx context.Context, task model.Task, relativeP
 	if label == "" {
 		return errors.New("invalid transfer action")
 	}
-	return store.saveBaseline(ctx, task.ID, relativePath, baseline, &Activity{Task: task.Name, Path: relativePath, Action: label})
+	return store.saveBaseline(ctx, task.ID, relativePath, baseline, &Activity{Task: task.Name, Path: relativePath, Action: label}, nil)
 }
 
-func (store *Store) saveBaseline(ctx context.Context, taskID, relativePath string, baseline syncer.Baseline, activity *Activity) error {
+func (store *Store) saveBaseline(ctx context.Context, taskID, relativePath string, baseline syncer.Baseline, activity *Activity, claim *PendingEvent) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -313,6 +327,11 @@ func (store *Store) saveBaseline(ctx context.Context, taskID, relativePath strin
 			}
 		}
 		if !baseline.Local.Exists && !baseline.Remote.Exists {
+			if activity != nil || claim != nil {
+				if err := invalidateDeletedPath(tx, taskID, []byte(cleanPath), bucket.Sequence(), claim); err != nil {
+					return err
+				}
+			}
 			return bucket.Delete([]byte(cleanPath))
 		}
 		return bucket.Put([]byte(cleanPath), encoded)
@@ -372,14 +391,30 @@ func (store *Store) nextEpoch(ctx context.Context, taskID, key string) (uint64, 
 }
 
 func (store *Store) RecordRemoteEntries(ctx context.Context, taskID string, epoch uint64, entries []RemoteEntry) error {
-	return store.recordEntries(ctx, remoteBucket, taskID, epoch, entries)
+	rev, err := store.BaselineRevision(taskID)
+	if err != nil {
+		return err
+	}
+	return store.RecordRemoteBatch(ctx, taskID, epoch, entries, rev)
+}
+
+func (store *Store) RecordRemoteBatch(ctx context.Context, taskID string, epoch uint64, entries []RemoteEntry, started uint64) error {
+	return store.recordEntries(ctx, remoteBucket, taskID, epoch, entries, started)
 }
 
 func (store *Store) RecordLocalEntries(ctx context.Context, taskID string, epoch uint64, entries []RemoteEntry) error {
-	return store.recordEntries(ctx, localBucket, taskID, epoch, entries)
+	rev, err := store.BaselineRevision(taskID)
+	if err != nil {
+		return err
+	}
+	return store.RecordLocalBatch(ctx, taskID, epoch, entries, rev)
 }
 
-func (store *Store) recordEntries(ctx context.Context, root []byte, taskID string, epoch uint64, entries []RemoteEntry) error {
+func (store *Store) RecordLocalBatch(ctx context.Context, taskID string, epoch uint64, entries []RemoteEntry, started uint64) error {
+	return store.recordEntries(ctx, localBucket, taskID, epoch, entries, started)
+}
+
+func (store *Store) recordEntries(ctx context.Context, root []byte, taskID string, epoch uint64, entries []RemoteEntry, started uint64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -404,7 +439,11 @@ func (store *Store) recordEntries(ctx context.Context, root []byte, taskID strin
 		if err != nil {
 			return err
 		}
+		deleted := deletions(tx, taskID)
 		for index, relativePath := range paths {
+			if deleted != nil && deletionRevision(deleted, []byte(relativePath)) > started {
+				continue
+			}
 			if err := bucket.Put([]byte(relativePath), encoded[index]); err != nil {
 				return err
 			}
@@ -418,6 +457,16 @@ func (store *Store) QueueRemoteChanges(ctx context.Context, taskID string, epoch
 }
 
 func (store *Store) RemoteListed(ctx context.Context, taskID, relativePath string) (bool, error) {
+	return store.remoteGuard(ctx, taskID, relativePath, false)
+}
+
+// A locally pruned index row is not independent evidence for deleting a
+// recreated file. Only a subsequent complete listing releases that guard.
+func (store *Store) RemoteAbsenceUnconfirmed(ctx context.Context, taskID, relativePath string) (bool, error) {
+	return store.remoteGuard(ctx, taskID, relativePath, true)
+}
+
+func (store *Store) remoteGuard(ctx context.Context, taskID, relativePath string, protectRecreation bool) (bool, error) {
 	var listed bool
 	err := store.db.View(func(tx *bolt.Tx) error {
 		if err := ctx.Err(); err != nil {
@@ -428,6 +477,10 @@ func (store *Store) RemoteListed(ctx context.Context, taskID, relativePath strin
 			return bolterrors.ErrBucketNotFound
 		}
 		listed = current.Get([]byte(relativePath)) != nil
+		if protectRecreation && !listed {
+			b := deletions(tx, taskID)
+			listed = b != nil && b.Get([]byte(relativePath)) != nil
+		}
 		return nil
 	})
 	return listed, err
@@ -543,7 +596,17 @@ func (store *Store) EnqueueBatch(ctx context.Context, taskID string, changes []s
 		if err != nil {
 			return err
 		}
+		recent := deletions(tx, taskID)
+		bases := nestedBucket(tx, baselinesBucket, taskID)
 		for _, item := range items {
+			// The local watcher also reports removals made by the engine.
+			// A later upsert or a new pair must still be independently checked.
+			if recent != nil && bases != nil && item.Kind == syncer.ChangeDelete && !item.IsDir {
+				key := []byte(item.Path)
+				if recent.Get(key) != nil && bases.Get(key) == nil {
+					continue
+				}
+			}
 			if err := enqueue(bucket, item); err != nil {
 				return err
 			}
@@ -613,7 +676,7 @@ func (store *Store) NextWork(ctx context.Context, taskID string) (time.Time, boo
 				return err
 			}
 			due := item.RetryAt
-			if item.Blocked {
+			if item.Blocked || (item.WaitScan != 0 && item.WaitScan > store.ScanNumber(taskID)) {
 				continue
 			}
 			if item.ClaimedUntil.After(due) {
@@ -650,7 +713,7 @@ func (store *Store) Pending(ctx context.Context, taskID string, limit int, now t
 			if err := json.Unmarshal(value, &item); err != nil {
 				return err
 			}
-			if !item.Blocked && (item.RetryAt.IsZero() || !item.RetryAt.After(now)) && !item.ClaimedUntil.After(now) {
+			if !item.Blocked && (item.WaitScan == 0 || item.WaitScan <= store.ScanNumber(taskID)) && (item.RetryAt.IsZero() || !item.RetryAt.After(now)) && !item.ClaimedUntil.After(now) {
 				items = append(items, item)
 			}
 		}
@@ -682,7 +745,7 @@ func (store *Store) ClaimPending(ctx context.Context, taskID string, limit int, 
 			if err := json.Unmarshal(value, &item); err != nil {
 				return err
 			}
-			if item.Blocked || item.RetryAt.After(now) || item.ClaimedUntil.After(now) {
+			if item.Blocked || (item.WaitScan != 0 && item.WaitScan > store.ScanNumber(taskID)) || item.RetryAt.After(now) || item.ClaimedUntil.After(now) {
 				continue
 			}
 			item.ClaimedUntil = now.Add(lease).UTC()
@@ -729,6 +792,9 @@ func (store *Store) RetryPending(ctx context.Context, taskID string, item Pendin
 	}
 	return store.updatePending(ctx, taskID, item, func(bucket *bolt.Bucket, current PendingEvent) error {
 		current.Attempts++
+		current.Confirming = false
+		current.WaitScan = 0
+		current.Checks = 0
 		current.LastError = cause.Error()
 		current.Blocked = errors.Is(cause, syncer.ErrPathEncoding)
 		if current.Blocked {
@@ -851,20 +917,30 @@ func enqueueScan(bucket *bolt.Bucket, key []byte, kind syncer.ChangeKind) error 
 			return nil
 		}
 	}
-	return enqueue(bucket, PendingEvent{Path: string(key), Kind: kind})
+	return enqueueSource(bucket, PendingEvent{Path: string(key), Kind: kind}, true)
 }
 
 func enqueue(bucket *bolt.Bucket, item PendingEvent) error {
+	return enqueueSource(bucket, item, false)
+}
+
+func enqueueSource(bucket *bolt.Bucket, item PendingEvent, scan bool) error {
 	if encoded := bucket.Get([]byte(item.Path)); encoded != nil {
 		var current PendingEvent
 		if err := json.Unmarshal(encoded, &current); err != nil {
 			return err
 		}
-		if !current.Blocked && current.Kind == item.Kind && current.IsDir == item.IsDir && current.ClaimedUntil.IsZero() && current.RetryAt.IsZero() {
+		if !current.Blocked && !current.Confirming && current.Kind == item.Kind && current.IsDir == item.IsDir && current.ClaimedUntil.IsZero() && current.RetryAt.IsZero() {
 			return nil
 		}
 		item.Revision = current.Revision + 1
 		item.ClaimedUntil = current.ClaimedUntil
+		if !item.ClaimedUntil.IsZero() {
+			item.WatchRevision = current.WatchRevision
+			if !scan {
+				item.WatchRevision = item.Revision
+			}
+		}
 	} else {
 		item.Revision = 1
 	}

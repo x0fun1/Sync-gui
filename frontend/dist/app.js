@@ -5,7 +5,7 @@ const api = window.go?.main?.App;
 const pages = ["tasks", "storage", "transfers", "history", "settings"];
 const titles = {
   setup: "等待配置", idle: "服务就绪", running: "监听中", working: "正在同步",
-  error: "需要处理", busy: "正在准备",
+  error: "需要处理", busy: "正在准备", confirming: "等待确认",
 };
 const transfers = {
   upload: ["上传", "upload"], download: ["下载", "download"], deleteLocal: ["删除本地文件", "trash"],
@@ -14,6 +14,7 @@ const transfers = {
   connection: ["管理连接", "cloud"],
   settings: ["偏好设置", "settings"], cancel: ["已取消", "close"], pending: ["等待传输", "clock"],
   paused: ["已暂停", "pause"], retry: ["等待重试", "refresh"], blocked: ["检查文件名", "alert"],
+  confirming: ["等待确认", "clock"],
 };
 let currentPage = "tasks";
 let statusData = { tasks: [], rclone: {}, running: {}, issues: {}, active: {}, queue: [], history: [] };
@@ -169,8 +170,9 @@ function taskCard(task) {
   const started = running[task.id];
   const working = Object.entries(active).find(([key]) => key.startsWith(task.id + "/"))?.[1];
   const pending = queue.find((item) => item.task === task.name && ["retry", "blocked"].includes(item.action));
+  const confirming = queue.find((item) => item.task === task.name && item.action === "confirming");
   const issue = issues[task.id] || pending?.message || "";
-  const state = task.draft ? "草稿" : issue ? "需要处理" : working ? "同步中" : started ? "监听中" : task.enabled ? "等待连接" : "已暂停";
+  const state = task.draft ? "草稿" : issue ? "需要处理" : working ? "同步中" : confirming ? "等待确认" : started ? "监听中" : task.enabled ? "等待连接" : "已暂停";
   const badge = el("span", "badge " + (issue ? "red" : started ? "ok" : ""), state);
   const action = task.draft ? button("完成配置", "edit-task", "arrow", "", task.id)
     : started ? button("暂停", "pause", "pause", "", task.id) : button("启用", "resume", "play", "", task.id);
@@ -190,6 +192,7 @@ function taskCard(task) {
     const checked = last ? "上次检查 " + new Date(last).toLocaleTimeString("zh-CN", { hour12: false }) : "等待首次检查";
     const previous = describeTime(task.lastSuccessfulSyncAt);
     const detail = el("small", "grow", working ? transfers[working.action][0] + " · " + working.path :
+      confirming ? confirming.message + " · " + confirming.path :
       started ? checked : previous ? "最近同步 " + previous : "尚未同步");
     if (previous) detail.title = "最近同步 " + previous;
     row.append(block("task-foot", el("small", "", "每 " + pollDuration(task.remotePollSeconds) + " 检查云端"),

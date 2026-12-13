@@ -102,6 +102,12 @@ func contentChanged(current, before, peer Snapshot) bool {
 	return !SameVersion(current, before)
 }
 
+// A newly available hash can identify a replacement even when the prior
+// remote snapshot had only metadata and the same name, size and time.
+func (base Baseline) SameRemoteObject(remote Snapshot) bool {
+	return SameVersion(remote, base.Remote) && !contentChanged(remote, base.Remote, base.Local)
+}
+
 func Resolve(baseline Baseline, local, remote Snapshot) Decision {
 	paired := baseline.paired()
 	localChanged := !paired || contentChanged(local, baseline.Local, baseline.Remote)

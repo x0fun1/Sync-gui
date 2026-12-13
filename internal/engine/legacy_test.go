@@ -135,9 +135,7 @@ func TestDeletionRecordedOnceAfterLateConfirmation(t *testing.T) {
 	if err != nil || !ok || !base.RemoteDeletePending {
 		t.Fatal("lost pending confirmation")
 	}
-	if err := eng.reconcileRemote(ctx, task, &remoteIndex{}); err != nil {
-		t.Fatal(err)
-	}
+	// A second per-file stat must suffice, with no intervening full listing.
 	for range 2 {
 		if err := eng.processEvent(ctx, task, pending); err != nil {
 			t.Fatal(err)

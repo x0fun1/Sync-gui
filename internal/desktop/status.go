@@ -78,6 +78,7 @@ func (service *Service) Status() Status {
 	}
 	sort.Slice(tasks, func(left, right int) bool { return tasks[left].CreatedAt.Before(tasks[right].CreatedAt) })
 	result.Tasks = tasks
+	confirming := false
 	for _, task := range tasks {
 		if len(result.Queue) >= 50 {
 			break
@@ -92,14 +93,22 @@ func (service *Service) Status() Status {
 				continue
 			}
 			state := "pending"
+			message := item.LastError
 			if !task.Enabled {
 				state = "paused"
 			} else if item.Blocked {
 				state = "blocked"
+			} else if item.Confirming {
+				confirming = true
+				state = "confirming"
+				message = "正在确认云端删除结果"
+				if item.WaitScan > 0 {
+					message = "等待下一次云端列表核对"
+				}
 			} else if !item.RetryAt.IsZero() {
 				state = "retry"
 			}
-			result.Queue = append(result.Queue, Transfer{Task: task.Name, Path: item.Path, Action: state, At: item.RetryAt, Message: item.LastError})
+			result.Queue = append(result.Queue, Transfer{Task: task.Name, Path: item.Path, Action: state, At: item.RetryAt, Message: message})
 		}
 	}
 	switch {
@@ -118,6 +127,9 @@ func (service *Service) Status() Status {
 	case len(result.Active) > 0:
 		result.State = "working"
 		result.Description = fmt.Sprintf("正在处理 %d 个文件", len(result.Active))
+	case confirming:
+		result.State = "confirming"
+		result.Description = "正在等待云端确认，同步仍在运行"
 	case len(result.Running) > 0:
 		result.State = "running"
 		result.Description = fmt.Sprintf("正在监听 %d 个双向任务", len(result.Running))

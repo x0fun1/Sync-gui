@@ -29,6 +29,7 @@ const (
 
 var ErrChangedDuringTransfer = errors.New("文件仍在变化，稍后重新核对")
 var errAwaitingScan = errors.New("文件状态与云端列表不一致，等待再次核对")
+var errAwaitingDelete = errors.New("等待云端确认删除")
 
 type directoryCheck struct {
 	once sync.Once
@@ -301,6 +302,10 @@ func (engine *Engine) reconcileLocal(ctx context.Context, task model.Task) error
 	if err := task.CheckDirectories(); err != nil {
 		return err
 	}
+	revision, err := engine.Store.BaselineRevision(task.ID)
+	if err != nil {
+		return err
+	}
 	epoch, err := engine.Store.NextLocalEpoch(ctx, task.ID)
 	if err != nil {
 		return err
@@ -310,7 +315,7 @@ func (engine *Engine) reconcileLocal(ctx context.Context, task model.Task) error
 		if len(batch) == 0 {
 			return nil
 		}
-		if err := engine.Store.RecordLocalEntries(ctx, task.ID, epoch, batch); err != nil {
+		if err := engine.Store.RecordLocalBatch(ctx, task.ID, epoch, batch, revision); err != nil {
 			return err
 		}
 		batch = batch[:0]
@@ -447,6 +452,7 @@ func (engine *Engine) reconcileRemote(ctx context.Context, task model.Task, inde
 			engine.scans.Delete(task.ID)
 		} else {
 			engine.scans.Store(task.ID, &directoryCheck{})
+			engine.Store.ScanFinished(task.ID)
 		}
 	}()
 	if err := task.CheckDirectories(); err != nil {
@@ -456,6 +462,11 @@ func (engine *Engine) reconcileRemote(ctx context.Context, task model.Task, inde
 	if err != nil {
 		return err
 	}
+	deleted, err := engine.Store.RecentDeletions(ctx, task.ID, revision)
+	if err != nil {
+		return err
+	}
+	refreshBatch := false
 	previous := *index
 	*index = remoteIndex{}
 	current := remoteIndex{revision: revision, complete: true}
@@ -471,7 +482,7 @@ func (engine *Engine) reconcileRemote(ctx context.Context, task model.Task, inde
 		}
 		digest := sha256.Sum256(raw)
 		position := len(current.batches)
-		if position < len(previous.batches) && previous.batches[position].digest == digest {
+		if !refreshBatch && position < len(previous.batches) && previous.batches[position].digest == digest {
 			current.batches = append(current.batches, previous.batches[position])
 		} else {
 			changed = true
@@ -479,11 +490,12 @@ func (engine *Engine) reconcileRemote(ctx context.Context, task model.Task, inde
 			if err != nil {
 				return err
 			}
-			if err := engine.Store.RecordRemoteEntries(ctx, task.ID, epoch, batch); err != nil {
+			if err := engine.Store.RecordRemoteBatch(ctx, task.ID, epoch, batch, revision); err != nil {
 				return err
 			}
 			current.batches = append(current.batches, remoteBatch{digest: digest, epoch: epoch})
 		}
+		refreshBatch = false
 		batch = batch[:0]
 		return nil
 	}
@@ -500,6 +512,23 @@ func (engine *Engine) reconcileRemote(ctx context.Context, task model.Task, inde
 		}
 		if syncer.IsInternalPath(cleanPath) {
 			return nil
+		}
+		if _, ok := deleted[cleanPath]; ok {
+			// An old listing can outlive a successful delete. Revalidate just
+			// the listed path, including identical-metadata recreations.
+			fresh, err := engine.Remote.Stat(ctx, task.RemoteRoot, cleanPath)
+			if errors.Is(err, rclone.ErrRemoteNotFound) {
+				delete(deleted, cleanPath) // keep its guard for another poll
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if fresh.IsDir {
+				return fmt.Errorf("远端路径 %q 已变为目录", cleanPath)
+			}
+			entry = fresh
+			refreshBatch = true
 		}
 		batch = append(batch, state.RemoteEntry{
 			Path: cleanPath,
@@ -530,6 +559,9 @@ func (engine *Engine) reconcileRemote(ctx context.Context, task model.Task, inde
 			return err
 		}
 	}
+	if err := engine.Store.RetireDeletions(ctx, task.ID, deleted); err != nil {
+		return err
+	}
 	*index = current
 	return nil
 }
@@ -558,14 +590,29 @@ func (engine *Engine) processTaskQueue(ctx context.Context, task model.Task, wor
 					return
 				}
 				item := items[0]
+				scan := engine.Store.ScanNumber(task.ID)
 				if err := engine.processEvent(ctx, task, item); err != nil {
 					if ctx.Err() != nil {
 						_ = engine.Store.ReleasePending(context.Background(), task.ID, item)
 						return
 					}
+					if errors.Is(err, errAwaitingScan) || errors.Is(err, errAwaitingDelete) {
+						// A list disagreement needs another scheduled poll, not
+						// repeated stats. A pending delete needs only a point check.
+						nextScan, delay := scan+1, time.Duration(0)
+						if errors.Is(err, errAwaitingDelete) {
+							nextScan, delay = 0, min(retryDelay(item.Checks+1), time.Minute)
+						}
+						if waitErr := engine.Store.WaitForConfirmation(ctx, task.ID, item, nextScan, delay); waitErr != nil {
+							failed.Store(true)
+							engine.reportError(task, "保存确认状态", waitErr)
+						}
+						signal(workSignal)
+						continue
+					}
 					failed.Store(true)
 					delay := retryDelay(item.Attempts)
-					transient := errors.Is(err, errAwaitingScan) || errors.Is(err, ErrChangedDuringTransfer) || errors.Is(err, syncer.ErrSnapshotChanged)
+					transient := errors.Is(err, ErrChangedDuringTransfer) || errors.Is(err, syncer.ErrSnapshotChanged)
 					if transient && delay > 5*time.Second {
 						delay = 5 * time.Second
 					}
@@ -657,14 +704,37 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 		return err
 	}
 	if !remote.Exists {
-		if _, ready := engine.scans.Load(task.ID); baseline.Remote.Exists && !ready {
-			return errAwaitingScan
+		checkList := engine.Store.RemoteListed
+		if baseline.Remote.Exists {
+			checkList = engine.Store.RemoteAbsenceUnconfirmed
 		}
-		listed, err := engine.Store.RemoteListed(ctx, task.ID, item.Path)
+		listed, err := checkList(ctx, task.ID, item.Path)
 		if err != nil {
 			return err
 		}
-		if listed {
+		// A prior successful DeleteFile plus this per-file stat is sufficient
+		// to finish our own operation. It never authorizes deleting a local file.
+		if baseline.RemoteDeletePending {
+			if _, e := os.Lstat(localPath); errors.Is(e, os.ErrNotExist) {
+				return engine.Store.ConfirmDeletion(ctx, task, item, syncer.ActionDeleteRemote)
+			} else if e != nil {
+				return e
+			}
+			// A local recreation must go through the new-file path.
+			if err := engine.Store.SaveTransfer(ctx, task, item.Path, syncer.Baseline{}, syncer.ActionDeleteRemote); err != nil {
+				return err
+			}
+			baseline = syncer.Baseline{}
+			listed = false
+		}
+		if listed && !baseline.Remote.Exists && !baseline.Local.Exists {
+			// Stale 1.0.2 queue entries can survive a previously recorded
+			// deletion. Both sides are absent, so no destructive work is due.
+			if _, e := os.Lstat(localPath); errors.Is(e, os.ErrNotExist) {
+				return engine.Store.ConfirmDeletion(ctx, task, item, syncer.ActionNoop)
+			}
+		}
+		if _, ready := engine.scans.Load(task.ID); listed || (baseline.Remote.Exists && !ready) {
 			return errAwaitingScan
 		}
 	}
@@ -678,6 +748,15 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 			return ErrChangedDuringTransfer
 		}
 		return err
+	}
+	if baseline.RemoteDeletePending && remote.Exists {
+		// A request already accepted by the provider must not be replayed.
+		// Recheck metadata only while the old object is still visible. A
+		// different object at the same path is a new file, even with equal bytes.
+		if baseline.SameRemoteObject(remote) {
+			return errAwaitingDelete
+		}
+		baseline = syncer.Baseline{}
 	}
 	decision := syncer.Resolve(baseline, local, remote)
 	if reference := syncer.HashReference(baseline, local, remote, decision.Action); reference != "" {
@@ -702,9 +781,6 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 	}
 	switch decision.Action {
 	case syncer.ActionNoop:
-		if baseline.RemoteDeletePending && !local.Exists && !remote.Exists {
-			return engine.Store.SaveTransfer(ctx, task, item.Path, syncer.Baseline{}, syncer.ActionDeleteRemote)
-		}
 		if decision.Baseline != baseline {
 			return engine.Store.SaveBaseline(ctx, task.ID, item.Path, decision.Baseline)
 		}
@@ -749,18 +825,20 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 		// still confirm absence before recording success.
 		after, err := engine.remoteSnapshot(ctx, task, item.Path)
 		if err != nil || after.Exists {
-			if deleteErr == nil && !baseline.RemoteDeletePending {
-				baseline.RemoteDeletePending = true
-				if saveErr := engine.Store.SaveBaseline(context.WithoutCancel(ctx), task.ID, item.Path, baseline); saveErr != nil {
-					return saveErr
-				}
+			baseline.RemoteDeletePending = true
+			baseline.Remote = currentRemote
+			if saveErr := engine.Store.SaveBaseline(context.WithoutCancel(ctx), task.ID, item.Path, baseline); saveErr != nil {
+				return saveErr
 			}
 			if err == nil {
-				return ErrChangedDuringTransfer
+				return errAwaitingDelete
+			}
+			if deleteErr == nil && errors.Is(err, context.DeadlineExceeded) {
+				return errors.Join(errAwaitingDelete, err)
 			}
 			return err
 		}
-		return engine.Store.SaveTransfer(context.WithoutCancel(ctx), task, item.Path, syncer.Baseline{}, decision.Action)
+		return engine.Store.ConfirmDeletion(context.WithoutCancel(ctx), task, item, decision.Action)
 	case syncer.ActionDeleteLocal:
 		if remote.Exists {
 			return ErrChangedDuringTransfer
@@ -798,7 +876,7 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 		if _, ok := engine.scans.Load(task.ID); !ok {
 			return errAwaitingScan
 		}
-		listed, err := engine.Store.RemoteListed(ctx, task.ID, item.Path)
+		listed, err := engine.Store.RemoteAbsenceUnconfirmed(ctx, task.ID, item.Path)
 		if err != nil {
 			return err
 		}
@@ -814,7 +892,7 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 		if err := os.Remove(localPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		return engine.Store.SaveTransfer(context.WithoutCancel(ctx), task, item.Path, syncer.Baseline{}, decision.Action)
+		return engine.Store.ConfirmDeletion(context.WithoutCancel(ctx), task, item, decision.Action)
 	default:
 		return fmt.Errorf("unsupported sync action %d", decision.Action)
 	}
