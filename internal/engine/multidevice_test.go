@@ -24,7 +24,7 @@ type device struct {
 	task      model.Task
 	run       engineRun
 	firstScan chan struct{}
-	transfers atomic.Int32
+	completed [5]atomic.Int32
 	shared    string
 }
 
@@ -75,9 +75,9 @@ func newConfiguredDevice(t *testing.T, root, name string, seconds int, interval 
 	t.Cleanup(func() { client.Close() })
 	d := &device{engine: newTestEngine(db, client), task: task, shared: root}
 	d.engine.PollInterval = interval
-	d.engine.OnTransfer = func(_ model.Task, _ string, _ syncer.Action, done bool, err error) {
+	d.engine.OnTransfer = func(_ model.Task, _ string, action syncer.Action, done bool, err error) {
 		if done && err == nil {
-			d.transfers.Add(1)
+			d.completed[action].Add(1)
 		}
 	}
 	t.Cleanup(func() { d.stop(t) })
@@ -101,6 +101,15 @@ func (d *device) stop(t *testing.T) {
 		d.run = engineRun{}
 	}
 }
+
+func (d *device) counts() [5]int32 {
+	var counts [5]int32
+	for action := range d.completed {
+		counts[action] = d.completed[action].Load()
+	}
+	return counts
+}
+
 func (d *device) synced(t *testing.T, ctx context.Context, key, content string) {
 	t.Helper()
 	waitFor(t, ctx, func() bool {
@@ -110,10 +119,21 @@ func (d *device) synced(t *testing.T, ctx context.Context, key, content string) 
 			return false
 		}
 		if content == "" {
-			_, err := os.Stat(actual)
-			return errors.Is(err, os.ErrNotExist) && !ok
+			if _, err := os.Stat(actual); ok || !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+		} else {
+			if !ok || !base.Local.Exists || !base.Remote.Exists || base.Diverged() || !fileContains(actual, content) || !fileContains(filepath.Join(d.shared, key), content) {
+				return false
+			}
+			now, err := syncer.LocalSnapshotFor(ctx, actual, true, base.Local.ContentID)
+			if err != nil || !syncer.ConfirmedVersion(now, base.Local) {
+				return false
+			}
 		}
-		return ok && base.Local.Exists && base.Remote.Exists && !base.Diverged() && fileContains(actual, content) && fileContains(filepath.Join(d.shared, key), content)
+		// The completion callback runs after the baseline commit but before the event is acknowledged.
+		queue, err := d.engine.Store.Queue(ctx, d.task.ID, 1)
+		return err == nil && len(queue) == 0
 	}, d.run.lastError)
 }
 
@@ -133,7 +153,7 @@ func TestWebDAVMultipleDevices(t *testing.T) {
 	b.start(t)
 	a.synced(t, ctx, key, "base")
 	b.synced(t, ctx, key, "base")
-	if a.transfers.Load() != 0 {
+	if a.counts() != [5]int32{} {
 		t.Fatal("identical WebDAV file was rewritten")
 	}
 	writeVersion(t, a.task.LocalRoot, key, "from first", time.Now().Add(-time.Second))
@@ -219,10 +239,24 @@ func TestClientsExchangeThroughCloud(t *testing.T) {
 	}
 	win.synced(t, ctx, key, "")
 	mac.synced(t, ctx, key, "")
-	before := win.transfers.Load() + mac.transfers.Load()
-	time.Sleep(420 * time.Millisecond)
-	if win.transfers.Load()+mac.transfers.Load() != before {
-		t.Fatal("unexpected echo after both clients converged")
+	for _, d := range []*device{win, mac} {
+		select {
+		case <-d.firstScan:
+		default:
+		}
+		for i := 0; i < 2; i++ {
+			select {
+			case <-d.firstScan:
+			case <-ctx.Done():
+				t.Fatalf("no follow-up scan on %s", d.task.Name)
+			}
+		}
+		d.synced(t, ctx, key, "")
+	}
+	wantWin := [5]int32{syncer.ActionUpload: 2, syncer.ActionDownload: 3, syncer.ActionDeleteLocal: 1, syncer.ActionDeleteRemote: 1}
+	wantMac := [5]int32{syncer.ActionUpload: 3, syncer.ActionDownload: 1, syncer.ActionDeleteLocal: 1, syncer.ActionDeleteRemote: 1}
+	if win.counts() != wantWin || mac.counts() != wantMac {
+		t.Fatalf("unexpected transfers after two fresh scans per client: win %v (want %v), mac %v (want %v)", win.counts(), wantWin, mac.counts(), wantMac)
 	}
 	for _, root := range []string{shared, win.task.LocalRoot, mac.task.LocalRoot} {
 		entries, err := os.ReadDir(filepath.Join(root, "Archives", "语料"))
