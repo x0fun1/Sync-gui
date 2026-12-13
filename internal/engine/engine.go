@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -48,6 +49,9 @@ type Engine struct {
 	OnError        func(model.Task, string, error)
 	OnConflict     func(model.Task, string, string)
 	OnChange       func(model.Task, syncer.Change)
+	OnTransfer     func(model.Task, string, syncer.Action, bool, error)
+	OnQueue        func()
+	OnScan         func(model.Task)
 }
 
 func (engine *Engine) Run(ctx context.Context) error {
@@ -65,76 +69,66 @@ func (engine *Engine) Run(ctx context.Context) error {
 		return err
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	workSignal := make(chan struct{}, 1)
-	queueDone := make(chan string, len(tasks))
-	var monitors sync.WaitGroup
-	var processors sync.WaitGroup
-	active := make(map[string]bool)
-
+	slots := make(chan struct{}, engine.Settings.MaxParallelTasks)
+	var tasksDone sync.WaitGroup
 	for _, task := range tasks {
 		if !task.Enabled {
 			continue
 		}
-		monitors.Add(1)
-		go func(task model.Task) {
-			defer monitors.Done()
-			engine.runTask(runCtx, task, workSignal)
-		}(task)
+		tasksDone.Add(1)
+		go func() {
+			defer tasksDone.Done()
+			engine.RunTask(ctx, task, slots)
+		}()
 	}
+	<-ctx.Done()
+	tasksDone.Wait()
+	return nil
+}
 
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	schedule := func() {
-		for len(active) < engine.Settings.MaxParallelTasks {
-			started := false
-			for _, task := range tasks {
-				if !task.Enabled || active[task.ID] {
-					continue
-				}
-				pending, err := engine.Store.Pending(runCtx, task.ID, 1, time.Now())
-				if err != nil {
-					engine.reportError(task, "读取待处理队列", err)
-					continue
-				}
-				if len(pending) == 0 {
-					continue
-				}
-				active[task.ID] = true
-				processors.Add(1)
-				go func(task model.Task) {
-					defer processors.Done()
-					engine.processTaskQueue(runCtx, task, workSignal)
-					select {
-					case queueDone <- task.ID:
-					case <-runCtx.Done():
-					}
-				}(task)
-				started = true
-				if len(active) >= engine.Settings.MaxParallelTasks {
-					break
-				}
-			}
-			if !started || len(active) >= engine.Settings.MaxParallelTasks {
+func (engine *Engine) RunTask(ctx context.Context, task model.Task, slots chan struct{}) {
+	workSignal := make(chan struct{}, 1)
+	monitorCtx, cancel := context.WithCancel(ctx)
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		engine.runTask(monitorCtx, task, workSignal)
+	}()
+	defer func() {
+		cancel()
+		<-monitorDone
+	}()
+	for ctx.Err() == nil {
+		next, found, err := engine.Store.NextWork(ctx, task.ID)
+		if err != nil {
+			if ctx.Err() != nil {
 				return
 			}
+			engine.reportError(task, "读取队列", err)
+			if !waitContext(ctx, time.Second) {
+				return
+			}
+			continue
 		}
-	}
-
-	for {
-		schedule()
+		if found && !next.After(time.Now()) {
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			engine.processTaskQueue(ctx, task, workSignal)
+			<-slots
+			continue
+		}
+		var retry <-chan time.Time
+		if found {
+			retry = time.After(time.Until(next))
+		}
 		select {
 		case <-ctx.Done():
-			cancel()
-			monitors.Wait()
-			processors.Wait()
-			return nil
-		case taskID := <-queueDone:
-			delete(active, taskID)
-			signal(workSignal)
+			return
 		case <-workSignal:
-		case <-ticker.C:
+		case <-retry:
 		}
 	}
 }
@@ -157,13 +151,42 @@ func (engine *Engine) runTask(ctx context.Context, task model.Task, workSignal c
 		select {
 		case <-ctx.Done():
 			return
-		case change := <-changes:
-			if engine.OnChange != nil {
-				engine.OnChange(task, change)
+		case first := <-changes:
+			batch := []syncer.Change{first}
+			timer := time.NewTimer(80 * time.Millisecond)
+		collect:
+			for len(batch) < snapshotBatchSize {
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case change := <-changes:
+					batch = append(batch, change)
+				case <-timer.C:
+					break collect
+				}
 			}
-			if err := engine.handleLocalChange(ctx, task, change); err != nil {
-				engine.reportError(task, "处理本地变更", err)
-				continue
+			timer.Stop()
+			var files []syncer.Change
+			for _, change := range syncer.Coalesce(batch) {
+				if isInternalPart(change.Path) {
+					continue
+				}
+				if engine.OnChange != nil {
+					engine.OnChange(task, change)
+				}
+				if !change.IsDir && change.Path != "." {
+					files = append(files, change)
+					continue
+				}
+				if err := engine.handleLocalChange(ctx, task, change); err != nil && !errors.Is(err, os.ErrNotExist) {
+					engine.reportError(task, "处理本地变更", err)
+				}
+			}
+			if len(files) > 0 {
+				if err := engine.Store.EnqueueBatch(ctx, task.ID, files); err != nil {
+					engine.reportError(task, "记录本地变更", err)
+				}
 			}
 			signal(workSignal)
 		}
@@ -192,6 +215,7 @@ func (engine *Engine) watchLocal(ctx context.Context, task model.Task, changes c
 
 		select {
 		case <-ctx.Done():
+			<-watchDone
 			return
 		case err := <-watchDone:
 			if ctx.Err() != nil {
@@ -212,20 +236,20 @@ func (engine *Engine) pollRemote(ctx context.Context, task model.Task, workSigna
 	if interval <= 0 {
 		interval = time.Duration(task.RemotePollSeconds) * time.Second
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	var index remoteIndex
 	for {
-		if err := engine.reconcileRemote(ctx, task); err != nil {
+		if err := engine.reconcileRemote(ctx, task, &index); err != nil {
 			if ctx.Err() == nil {
 				engine.reportError(task, "远端变更扫描", err)
 			}
 		} else {
+			if engine.OnScan != nil {
+				engine.OnScan(task)
+			}
 			signal(workSignal)
 		}
-		select {
-		case <-ctx.Done():
+		if !waitContext(ctx, interval) {
 			return
-		case <-ticker.C:
 		}
 	}
 }
@@ -234,7 +258,7 @@ func (engine *Engine) handleLocalChange(ctx context.Context, task model.Task, ch
 	if isInternalPart(change.Path) {
 		return nil
 	}
-	if change.Path == "." || change.Kind == syncer.ChangeRescan && change.Path == "." {
+	if change.Path == "." {
 		return engine.reconcileLocal(ctx, task)
 	}
 	if change.IsDir {
@@ -247,6 +271,9 @@ func (engine *Engine) handleLocalChange(ctx context.Context, task model.Task, ch
 }
 
 func (engine *Engine) reconcileLocal(ctx context.Context, task model.Task) error {
+	if err := syncer.CheckRoot(task.LocalRoot); err != nil {
+		return err
+	}
 	epoch, err := engine.Store.NextLocalEpoch(ctx, task.ID)
 	if err != nil {
 		return err
@@ -263,8 +290,11 @@ func (engine *Engine) reconcileLocal(ctx context.Context, task model.Task) error
 		return nil
 	}
 	err = filepath.WalkDir(task.LocalRoot, func(current string, entry fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if walkErr != nil {
-			if errors.Is(walkErr, os.ErrNotExist) {
+			if current != task.LocalRoot && errors.Is(walkErr, os.ErrNotExist) {
 				return nil
 			}
 			return walkErr
@@ -314,6 +344,9 @@ func (engine *Engine) reconcileLocal(ctx context.Context, task model.Task) error
 	if err := flush(); err != nil {
 		return err
 	}
+	if err := syncer.CheckRoot(task.LocalRoot); err != nil {
+		return err
+	}
 	return engine.Store.QueueLocalChanges(ctx, task.ID, epoch)
 }
 
@@ -322,7 +355,10 @@ func (engine *Engine) enqueueLocalSubtree(ctx context.Context, task model.Task, 
 	if err != nil {
 		return err
 	}
-	fullRoot := filepath.Join(task.LocalRoot, filepath.FromSlash(cleanRoot))
+	fullRoot, err := syncer.LocalPath(task.LocalRoot, cleanRoot)
+	if err != nil {
+		return err
+	}
 	batch := make([]syncer.Change, 0, snapshotBatchSize)
 	flush := func() error {
 		if len(batch) == 0 {
@@ -335,6 +371,9 @@ func (engine *Engine) enqueueLocalSubtree(ctx context.Context, task model.Task, 
 		return nil
 	}
 	err = filepath.WalkDir(fullRoot, func(current string, entry fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if walkErr != nil {
 			return walkErr
 		}
@@ -370,30 +409,61 @@ func (engine *Engine) enqueueLocalSubtree(ctx context.Context, task model.Task, 
 	return flush()
 }
 
-func (engine *Engine) reconcileRemote(ctx context.Context, task model.Task) error {
-	epoch, err := engine.Store.NextRemoteEpoch(ctx, task.ID)
+type remoteBatch struct {
+	digest [sha256.Size]byte
+	epoch  uint64
+}
+
+type remoteIndex struct {
+	batches  []remoteBatch
+	revision uint64
+	complete bool
+}
+
+func (engine *Engine) reconcileRemote(ctx context.Context, task model.Task, index *remoteIndex) error {
+	revision, err := engine.Store.BaselineRevision(task.ID)
 	if err != nil {
 		return err
 	}
+	previous := *index
+	*index = remoteIndex{}
+	current := remoteIndex{revision: revision, complete: true}
+	changed := !previous.complete || revision != previous.revision
 	batch := make([]state.RemoteEntry, 0, snapshotBatchSize)
 	flush := func() error {
 		if len(batch) == 0 {
 			return nil
 		}
-		if err := engine.Store.RecordRemoteEntries(ctx, task.ID, epoch, batch); err != nil {
+		raw, err := json.Marshal(batch)
+		if err != nil {
 			return err
+		}
+		digest := sha256.Sum256(raw)
+		position := len(current.batches)
+		if position < len(previous.batches) && previous.batches[position].digest == digest {
+			current.batches = append(current.batches, previous.batches[position])
+		} else {
+			changed = true
+			epoch, err := engine.Store.NextRemoteEpoch(ctx, task.ID)
+			if err != nil {
+				return err
+			}
+			if err := engine.Store.RecordRemoteEntries(ctx, task.ID, epoch, batch); err != nil {
+				return err
+			}
+			current.batches = append(current.batches, remoteBatch{digest: digest, epoch: epoch})
 		}
 		batch = batch[:0]
 		return nil
 	}
 	err = engine.Remote.List(ctx, task.RemoteRoot, true, func(entry rclone.Entry) error {
-		if entry.IsDir || entry.Path == "" {
+		if entry.IsDir {
 			return nil
 		}
 		cleanPath, err := syncer.NormalizeRelativePath(entry.Path)
-		if err != nil || cleanPath == "." {
+		if err != nil || cleanPath == "." || entry.Path != cleanPath {
 			if err == nil {
-				err = errors.New("remote listing returned an empty file path")
+				err = errors.New("remote listing returned an ambiguous file path")
 			}
 			return fmt.Errorf("invalid remote file path %q: %w", entry.Path, err)
 		}
@@ -420,19 +490,30 @@ func (engine *Engine) reconcileRemote(ctx context.Context, task model.Task) erro
 	if err := flush(); err != nil {
 		return err
 	}
-	return engine.Store.QueueRemoteChanges(ctx, task.ID, epoch)
+	if changed || len(current.batches) != len(previous.batches) {
+		epochs := make(map[uint64]bool, len(current.batches))
+		for _, stamp := range current.batches {
+			epochs[stamp.epoch] = true
+		}
+		if err := engine.Store.QueueRemoteBatches(ctx, task.ID, epochs); err != nil {
+			return err
+		}
+	}
+	*index = current
+	return nil
 }
 
 func (engine *Engine) processTaskQueue(ctx context.Context, task model.Task, workSignal chan<- struct{}) {
 	workerCount := engine.Settings.TransfersPerTask
 	var workers sync.WaitGroup
 	var successful atomic.Int64
+	var claimed atomic.Int64
 	var failed atomic.Bool
 	workers.Add(workerCount)
 	for workerIndex := 0; workerIndex < workerCount; workerIndex++ {
 		go func() {
 			defer workers.Done()
-			for ctx.Err() == nil {
+			for ctx.Err() == nil && claimed.Add(1) <= snapshotBatchSize {
 				items, err := engine.Store.ClaimPending(ctx, task.ID, 1, time.Now(), claimLease)
 				if err != nil {
 					if ctx.Err() == nil {
@@ -475,16 +556,27 @@ func (engine *Engine) processTaskQueue(ctx context.Context, task model.Task, wor
 			engine.reportError(task, "保存同步状态", err)
 		}
 	}
+	if engine.OnQueue != nil {
+		engine.OnQueue()
+	}
 }
 
-func (engine *Engine) processEvent(ctx context.Context, task model.Task, item state.PendingEvent) error {
+func (engine *Engine) processEvent(ctx context.Context, task model.Task, item state.PendingEvent) (result error) {
 	if item.Path == "." {
 		return engine.reconcileLocal(ctx, task)
 	}
 	if item.IsDir {
 		return errors.New("directory event was not expanded into file paths")
 	}
-	localPath := filepath.Join(task.LocalRoot, filepath.FromSlash(item.Path))
+	localPath, err := syncer.LocalPath(task.LocalRoot, item.Path)
+	if err != nil {
+		return err
+	}
+	if task.LocalRemote != "" {
+		if _, err := syncer.LocalPath(task.LocalRemote, item.Path); err != nil {
+			return err
+		}
+	}
 	if engine.StableInterval > 0 {
 		if _, err := os.Lstat(localPath); err == nil {
 			if _, err := syncer.WaitForStableFile(ctx, localPath, engine.StableInterval, 2); err != nil {
@@ -495,13 +587,6 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 			}
 		}
 	}
-	local, err := syncer.LocalSnapshot(ctx, localPath, true)
-	if err != nil {
-		if errors.Is(err, syncer.ErrSnapshotChanged) || errors.Is(err, os.ErrNotExist) {
-			return ErrChangedDuringTransfer
-		}
-		return err
-	}
 	remote, err := engine.remoteSnapshot(ctx, task, item.Path)
 	if err != nil {
 		return err
@@ -510,7 +595,22 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 	if err != nil {
 		return err
 	}
+	reference := remote.ContentID
+	if reference == "" {
+		reference = baseline.Local.ContentID
+	}
+	local, err := syncer.LocalSnapshotFor(ctx, localPath, true, reference)
+	if err != nil {
+		if errors.Is(err, syncer.ErrSnapshotChanged) || errors.Is(err, os.ErrNotExist) {
+			return ErrChangedDuringTransfer
+		}
+		return err
+	}
 	decision := syncer.Resolve(baseline, local, remote)
+	if decision.Action != syncer.ActionNoop && engine.OnTransfer != nil {
+		engine.OnTransfer(task, item.Path, decision.Action, false, nil)
+		defer func() { engine.OnTransfer(task, item.Path, decision.Action, true, result) }()
+	}
 	switch decision.Action {
 	case syncer.ActionNoop:
 		if decision.Baseline != baseline {
@@ -536,6 +636,12 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 		if !sameSnapshot(currentRemote, remote) {
 			return ErrChangedDuringTransfer
 		}
+		if _, err := syncer.LocalPath(task.LocalRoot, item.Path); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(localPath); !errors.Is(err, os.ErrNotExist) {
+			return ErrChangedDuringTransfer
+		}
 		if err := engine.Remote.DeleteFile(ctx, task.RemoteRoot, item.Path); err != nil && !errors.Is(err, rclone.ErrRemoteNotFound) {
 			return err
 		}
@@ -544,7 +650,21 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 		if remote.Exists {
 			return ErrChangedDuringTransfer
 		}
-		currentLocal, err := syncer.LocalSnapshot(ctx, localPath, true)
+		if verifier, ok := engine.Remote.(interface {
+			CheckDirectory(context.Context, string) error
+		}); ok {
+			if err := verifier.CheckDirectory(ctx, task.RemoteRoot); err != nil {
+				return err
+			}
+		}
+		currentRemote, err := engine.remoteSnapshot(ctx, task, item.Path)
+		if err != nil {
+			return err
+		}
+		if currentRemote.Exists {
+			return ErrChangedDuringTransfer
+		}
+		currentLocal, err := syncer.LocalSnapshotFor(ctx, localPath, true, local.ContentID)
 		if err != nil {
 			return err
 		}
@@ -603,14 +723,24 @@ func (engine *Engine) upload(ctx context.Context, task model.Task, relativePath,
 	if !remoteAfter.Exists {
 		return fmt.Errorf("remote file is missing after upload: %w", ErrChangedDuringTransfer)
 	}
-	if local.ContentID != "" && remoteAfter.ContentID != "" && local.ContentID != remoteAfter.ContentID {
-		return fmt.Errorf("uploaded content hash differs from local source: %w", ErrChangedDuringTransfer)
+	if remoteAfter.ContentID != "" && local.ContentID != remoteAfter.ContentID {
+		verified, err := syncer.LocalSnapshotFor(ctx, localPath, true, remoteAfter.ContentID)
+		if err != nil {
+			return err
+		}
+		if !sameLocalMetadata(verified, local) || verified.ContentID != remoteAfter.ContentID {
+			return fmt.Errorf("uploaded content hash differs from local source: %w", ErrChangedDuringTransfer)
+		}
+		local = verified
 	}
 	return engine.Store.SaveBaseline(ctx, task.ID, relativePath, syncer.Baseline{Local: local, Remote: remoteAfter})
 }
 
 func (engine *Engine) download(ctx context.Context, task model.Task, relativePath string, expectedLocal, expectedRemote syncer.Snapshot, destinationRelative string) (syncer.Snapshot, error) {
-	targetPath := filepath.Join(task.LocalRoot, filepath.FromSlash(destinationRelative))
+	targetPath, err := syncer.LocalPath(task.LocalRoot, destinationRelative)
+	if err != nil {
+		return syncer.Snapshot{}, err
+	}
 	if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
 		return syncer.Snapshot{}, err
 	}
@@ -644,7 +774,7 @@ func (engine *Engine) download(ctx context.Context, task model.Task, relativePat
 		os.Remove(partPath)
 		return syncer.Snapshot{}, ErrChangedDuringTransfer
 	}
-	partSnapshot, err := syncer.LocalSnapshot(ctx, partPath, true)
+	partSnapshot, err := syncer.LocalSnapshotFor(ctx, partPath, true, expectedRemote.ContentID)
 	if err != nil {
 		os.Remove(partPath)
 		return syncer.Snapshot{}, err
@@ -653,7 +783,7 @@ func (engine *Engine) download(ctx context.Context, task model.Task, relativePat
 		os.Remove(partPath)
 		return syncer.Snapshot{}, fmt.Errorf("downloaded content hash differs from remote: %w", ErrChangedDuringTransfer)
 	}
-	localCurrent, err := syncer.LocalSnapshot(ctx, targetPath, true)
+	localCurrent, err := syncer.LocalSnapshotFor(ctx, targetPath, true, expectedLocal.ContentID)
 	if err != nil {
 		os.Remove(partPath)
 		return syncer.Snapshot{}, err
@@ -681,7 +811,7 @@ func (engine *Engine) preserveRemoteConflict(ctx context.Context, task model.Tas
 		}
 		candidate := name + extension
 		target := filepath.Join(task.LocalRoot, filepath.FromSlash(candidate))
-		current, err := syncer.LocalSnapshot(ctx, target, true)
+		current, err := syncer.LocalSnapshotFor(ctx, target, true, remote.ContentID)
 		if err != nil {
 			return "", err
 		}
@@ -778,7 +908,7 @@ func waitContext(ctx context.Context, delay time.Duration) bool {
 }
 
 func (engine *Engine) reportError(task model.Task, operation string, err error) {
-	if err == nil {
+	if err == nil || errors.Is(err, context.Canceled) {
 		return
 	}
 	if engine.Store != nil {

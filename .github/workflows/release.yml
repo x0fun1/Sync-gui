@@ -2,148 +2,193 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  RCLONE_VERSION: v1.76.1
+  WAILS_VERSION: v2.17.2
 
 jobs:
-  test:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Install Rclone for integration tests
-        shell: pwsh
-        run: |
-          $version = 'v1.75.0'
-          $archive = Join-Path $env:RUNNER_TEMP 'rclone.zip'
-          Invoke-WebRequest -Uri "https://downloads.rclone.org/$version/rclone-$version-windows-amd64.zip" -OutFile $archive
-          Expand-Archive -Path $archive -DestinationPath $env:RUNNER_TEMP
-          $rcloneDirectory = Join-Path $env:RUNNER_TEMP "rclone-$version-windows-amd64"
-          Add-Content -Path $env:GITHUB_PATH -Value $rcloneDirectory
-          & (Join-Path $rcloneDirectory 'rclone.exe') version
-      - name: Run tests
-        run: go test ./...
-
   build-windows:
-    needs: test
     runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: '0'
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
-          cache: true
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          suppress-deprecation-warnings: msystem-mingw64
-          update: true
-          install: mingw-w64-x86_64-gcc
-      - name: Install NSIS
+          go-version: '1.26.x'
+      - name: Install verified Rclone for integration tests
         shell: pwsh
         run: |
+          $name = "rclone-$env:RCLONE_VERSION-windows-amd64"
+          $archive = Join-Path $env:RUNNER_TEMP "$name.zip"
+          Invoke-WebRequest "https://downloads.rclone.org/$env:RCLONE_VERSION/$name.zip" -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8') {
+            throw 'Invalid Rclone SHA-256'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:RUNNER_TEMP $name)
+      - name: Check Go, frontend and integration tests
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rclone version
+          go mod download
+          go mod verify
+          go vet ./...
+          Get-ChildItem frontend/dist -Filter '*.js' | ForEach-Object { node --check $_.FullName }
+          go test -count=1 -timeout=4m ./...
+      - name: Install Wails and NSIS
+        shell: pwsh
+        run: |
+          go install "github.com/wailsapp/wails/v2/cmd/wails@$env:WAILS_VERSION"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path (go env GOPATH) 'bin')
           choco install nsis --yes --no-progress
           $nsisPath = @(
             (Join-Path ${env:ProgramFiles(x86)} 'NSIS'),
             (Join-Path $env:ProgramFiles 'NSIS')
           ) | Where-Object { Test-Path (Join-Path $_ 'makensis.exe') } | Select-Object -First 1
-          if (-not $nsisPath) {
-            throw 'NSIS was not installed.'
-          }
+          if (-not $nsisPath) { throw 'NSIS was not installed' }
           Add-Content -Path $env:GITHUB_PATH -Value $nsisPath
-      - name: Install Wails CLI
+      - name: Build Windows x64 installer
+        run: wails build -platform windows/amd64 -clean -trimpath -s -m -skipbindings -nsis -installscope user
+      - name: Verify and package Windows files
         shell: pwsh
         run: |
-          go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
-          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path (go env GOPATH) 'bin')
-      - name: Build Windows x64 app
-        run: wails build -platform windows/amd64 -clean -nsis
-      - name: Package Windows installer and portable app
-        shell: pwsh
-        run: |
-          $installer = Get-ChildItem 'build/bin' -Filter '*-amd64-installer.exe' -File | Select-Object -First 1
-          if (-not $installer) {
-            throw 'Wails did not produce the Windows NSIS installer.'
+          $installer = @(Get-ChildItem build/bin -Filter '*-amd64-installer.exe' -File)
+          if ($installer.Count -ne 1 -or $installer[0].Length -lt 1MB) { throw 'Missing or invalid NSIS installer' }
+          $app = Get-Item 'build/bin/RcloneSync.exe'
+          if ($app.VersionInfo.ProductName -ne 'Rclone Sync') { throw 'Unexpected Windows application metadata' }
+          New-Item -ItemType Directory -Path 'release-assets' | Out-Null
+          Copy-Item -LiteralPath $installer[0].FullName -Destination 'release-assets/RcloneSync-windows-x64-setup.exe'
+          $portable = 'release-assets/RcloneSync-windows-x64-portable.zip'
+          Compress-Archive -LiteralPath $app.FullName, 'README.md' -DestinationPath $portable
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $portable).Path)
+          try {
+            if ($archive.GetEntry('RcloneSync.exe').Length -ne $app.Length) { throw 'Invalid portable ZIP' }
+          } finally {
+            $archive.Dispose()
           }
-          $packageDirectory = Join-Path $env:RUNNER_TEMP 'rclone-sync-windows-portable'
-          New-Item -ItemType Directory -Force -Path $packageDirectory | Out-Null
-          New-Item -ItemType Directory -Force -Path 'release-assets' | Out-Null
-          Copy-Item 'build/bin/RcloneSync.exe' $packageDirectory
-          Copy-Item 'README.md' $packageDirectory
-          Copy-Item $installer.FullName 'release-assets/RcloneSync-windows-x64-setup.exe'
-          Compress-Archive -Path (Join-Path $packageDirectory '*') -DestinationPath 'release-assets/RcloneSync-windows-x64-portable.zip' -Force
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-package
           path: release-assets/*
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
+          compression-level: 0
 
   build-macos:
-    needs: test
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
-          cache: true
+          go-version: '1.26.x'
+      - name: Install verified Rclone for integration tests
+        run: |
+          case "$(uname -m)" in
+            arm64) arch=arm64; expected=f8a11796fca19cf93e8f2ea9975c63ce976b48975af3f3ccf734441479eac292 ;;
+            x86_64) arch=amd64; expected=e87e6578a46f1f4fc6c47f06cc998b738c6ef4499ead8409f1a85fef63386213 ;;
+            *) exit 1 ;;
+          esac
+          name="rclone-$RCLONE_VERSION-osx-$arch"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "https://downloads.rclone.org/$RCLONE_VERSION/$name.zip" -o "$name.zip"
+          echo "$expected  $name.zip" | shasum -a 256 -c -
+          unzip -q "$name.zip" "$name/rclone"
+          chmod +x "$name/rclone"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: Check modules and run race tests
+        run: |
+          rclone version
+          go mod download
+          go mod verify
+          go vet ./...
+          go test -race -count=1 -timeout=5m ./...
       - name: Install Wails CLI
         run: |
-          go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
+          go install "github.com/wailsapp/wails/v2/cmd/wails@$WAILS_VERSION"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - name: Avoid macOS Objective-C delegate collision
-        run: bash scripts/patch-systray-macos.sh
       - name: Build macOS Universal app
-        run: wails build -platform darwin/universal -clean
-      - name: Package macOS Universal app
+        run: wails build -platform darwin/universal -clean -trimpath -s -m -skipbindings
+      - name: Verify Universal bundle and build DMG and portable ZIP
         run: |
-          mkdir -p release-assets
-          mkdir -p macos-installer
-          app_path="$(find build/bin -maxdepth 1 -type d -name '*.app' -print -quit)"
-          if [ -z "$app_path" ]; then
-            echo "Wails did not produce a macOS app bundle"
-            exit 1
-          fi
-          app_name="${app_path##*/}"
-          ditto -c -k --sequesterRsrc --keepParent "$app_path" 'release-assets/RcloneSync-macos-universal-portable.zip'
-          ditto "$app_path" "macos-installer/$app_name"
+          mkdir -p release-assets macos-installer
+          apps=(build/bin/*.app)
+          test "${#apps[@]}" = 1
+          app_path="${apps[0]}"
+          test -d "$app_path"
+          lipo -verify_arch x86_64 arm64 "$app_path/Contents/MacOS/RcloneSync"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier io.github.x0fun1.rclonesync" "$app_path/Contents/Info.plist"
+          plutil -lint "$app_path/Contents/Info.plist"
+          test -s "$app_path/Contents/Resources/iconfile.icns"
+          codesign --force --sign - "$app_path"
+          codesign --verify --strict "$app_path"
+          zip_path='release-assets/RcloneSync-macos-universal-portable.zip'
+          dmg_path='release-assets/RcloneSync-macos-universal.dmg'
+          ditto -c -k --sequesterRsrc --keepParent "$app_path" "$zip_path"
+          unzip -tq "$zip_path"
+          ditto "$app_path" "macos-installer/${app_path##*/}"
           ln -s /Applications macos-installer/Applications
-          hdiutil create -volname 'Rclone Sync' -srcfolder macos-installer -ov -format UDZO 'release-assets/RcloneSync-macos-universal.dmg'
-      - uses: actions/upload-artifact@v5
+          hdiutil create -volname 'Rclone Sync' -srcfolder macos-installer -format UDZO "$dmg_path"
+          hdiutil verify "$dmg_path"
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-universal-package
           path: release-assets/*
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
+          compression-level: 0
 
   publish:
-    needs:
-      - build-windows
-      - build-macos
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
-      - name: Publish preview release
+          merge-multiple: true
+      - name: Verify and publish four release packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
-          mapfile -t assets < <(find release-assets -type f -print)
-          if [ "${#assets[@]}" -ne 4 ]; then
-            echo "Expected four release packages, found ${#assets[@]}"
-            exit 1
-          fi
-          gh release create "$tag" "${assets[@]}" \
-            --title "Rclone Sync $tag" \
-            --notes "Preview build: includes Windows x64 installer and portable ZIP, plus macOS Universal DMG and portable app ZIP. The sync engine has an integration-tested bidirectional core, but task setup and engine control are not yet available in the graphical interface. Rclone must be installed and configured separately. macOS package is unsigned and not notarized." \
-            --prerelease
+          assets=(
+            release-assets/RcloneSync-windows-x64-setup.exe
+            release-assets/RcloneSync-windows-x64-portable.zip
+            release-assets/RcloneSync-macos-universal.dmg
+            release-assets/RcloneSync-macos-universal-portable.zip
+          )
+          for asset in "${assets[@]}"; do test -s "$asset"; done
+          sha256sum "${assets[@]}"
+          gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --prerelease --draft --title "Rclone Sync $tag" --notes-file docs/release.md
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[] | [.name,.size,.state] | @tsv' > published.tsv
+          test "$(wc -l < published.tsv)" -eq 4
+          for asset in "${assets[@]}"; do
+            grep -Fx "$(printf '%s\t%s\tuploaded' "${asset##*/}" "$(stat -c%s "$asset")")" published.tsv
+          done
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets,url \
+            --jq 'select(.isDraft == false and (.assets | length == 4)) | .url' | grep '^https://github.com/'

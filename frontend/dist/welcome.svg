@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 202" fill="none">
+  <defs>
+    <linearGradient id="front" x1=".25" y1="0" x2=".6" y2="1">
+      <stop stop-color="#6aa7ff"/><stop offset="1" stop-color="#255cee"/>
+    </linearGradient>
+    <linearGradient id="back" x1=".1" y1="0" x2="1" y2="1">
+      <stop stop-color="#296afa"/><stop offset="1" stop-color="#143ab8"/>
+    </linearGradient>
+    <linearGradient id="cloud" x1=".28" y1=".2" x2=".5" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#dcecff"/>
+    </linearGradient>
+    <filter id="shadow" x="-.4" y="-.4" width="1.8" height="2">
+      <feDropShadow dx="0" dy="10" stdDeviation="9" flood-color="#265bba" flood-opacity=".2"/>
+    </filter>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="8" cy="8" r="1.05" fill="#568bff" opacity=".27"/></pattern>
+  </defs>
+  <rect x="8" y="4" width="324" height="190" fill="url(#dots)"/>
+  <g stroke="#558dff" stroke-dasharray="4 6" stroke-width="2.2" stroke-linecap="round">
+    <path d="M85 93C78 35 150 21 205 56"/><path d="M251 83c25 69-38 105-116 79"/>
+  </g>
+  <g transform="translate(19 60) rotate(-8 69 64)" filter="url(#shadow)">
+    <path d="M17 27a10 10 0 0 1 10-10h37l13 12h58a10 10 0 0 1 10 10v56a12 12 0 0 1-12 12H29a12 12 0 0 1-12-12z" fill="url(#back)"/>
+    <rect x="28" y="32" width="106" height="67" rx="7" fill="#91e0ff"/>
+    <rect x="24" y="38" width="115" height="65" rx="6" fill="white"/>
+    <path d="M17 48h118a10 10 0 0 1 10 10v40a12 12 0 0 1-12 12H29a12 12 0 0 1-12-12z" fill="url(#front)"/>
+    <path d="M32 91h25" stroke="white" stroke-width="5" stroke-linecap="round" opacity=".9"/>
+  </g>
+  <g filter="url(#shadow)">
+    <path d="M191 106a25 25 0 0 1-3-50 39 39 0 0 1 76-3 27 27 0 1 1 5 53z" fill="url(#cloud)" stroke="#fff" stroke-width="2"/>
+    <path d="m218 71 9 9 17-18" stroke="#12bba1" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g transform="translate(162 118)" filter="url(#shadow)">
+    <circle r="30" fill="#fff"/>
+    <path d="M-13-7h25l-5-5m5 5-5 5M13 7h-25l5-5m-5 5 5 5" stroke="#2465eb" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <path d="M299 122v12m-6-6h12M44 44v10m-5-5h10" stroke="#6497ff" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="124" cy="34" r="4" fill="#2bceba"/><circle cx="224" cy="160" r="4" fill="#7ca9ff"/>
+</svg>

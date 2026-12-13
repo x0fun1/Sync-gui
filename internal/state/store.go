@@ -270,6 +270,12 @@ func (store *Store) SaveBaseline(ctx context.Context, taskID, relativePath strin
 		if err != nil {
 			return err
 		}
+		if _, err := bucket.NextSequence(); err != nil {
+			return err
+		}
+		if !baseline.Local.Exists && !baseline.Remote.Exists {
+			return bucket.Delete([]byte(cleanPath))
+		}
 		return bucket.Put([]byte(cleanPath), encoded)
 	})
 }
@@ -369,14 +375,31 @@ func (store *Store) recordEntries(ctx context.Context, root []byte, taskID strin
 }
 
 func (store *Store) QueueRemoteChanges(ctx context.Context, taskID string, epoch uint64) error {
-	return store.queueSnapshotChanges(ctx, taskID, remoteBucket, epoch, false)
+	return store.QueueRemoteBatches(ctx, taskID, map[uint64]bool{epoch: true})
+}
+
+func (store *Store) BaselineRevision(taskID string) (uint64, error) {
+	var revision uint64
+	err := store.db.View(func(tx *bolt.Tx) error {
+		bucket := nestedBucket(tx, baselinesBucket, taskID)
+		if bucket == nil {
+			return bolt.ErrBucketNotFound
+		}
+		revision = bucket.Sequence()
+		return nil
+	})
+	return revision, err
+}
+
+func (store *Store) QueueRemoteBatches(ctx context.Context, taskID string, epochs map[uint64]bool) error {
+	return store.queueSnapshotChanges(ctx, taskID, remoteBucket, epochs, false)
 }
 
 func (store *Store) QueueLocalChanges(ctx context.Context, taskID string, epoch uint64) error {
-	return store.queueSnapshotChanges(ctx, taskID, localBucket, epoch, true)
+	return store.queueSnapshotChanges(ctx, taskID, localBucket, map[uint64]bool{epoch: true}, true)
 }
 
-func (store *Store) queueSnapshotChanges(ctx context.Context, taskID string, snapshotRoot []byte, epoch uint64, local bool) error {
+func (store *Store) queueSnapshotChanges(ctx context.Context, taskID string, snapshotRoot []byte, epochs map[uint64]bool, local bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -396,7 +419,10 @@ func (store *Store) queueSnapshotChanges(ctx context.Context, taskID string, sna
 			if err := json.Unmarshal(value, &record); err != nil {
 				return err
 			}
-			if record.Epoch != epoch {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !epochs[record.Epoch] {
 				continue
 			}
 			baseline, err := decodeBaseline(baselines.Get(key))
@@ -408,13 +434,16 @@ func (store *Store) queueSnapshotChanges(ctx context.Context, taskID string, sna
 				baselineSnapshot = baseline.Local
 			}
 			if !sameVersion(record.Snapshot, baselineSnapshot) {
-				if err := enqueue(pending, PendingEvent{Path: string(key), Kind: syncer.ChangeUpsert}); err != nil {
+				if err := enqueueScan(pending, key, syncer.ChangeUpsert); err != nil {
 					return err
 				}
 			}
 		}
 		baselineCursor := baselines.Cursor()
 		for key, value := baselineCursor.First(); key != nil; key, value = baselineCursor.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			baseline, err := decodeBaseline(value)
 			if err != nil {
 				return err
@@ -428,7 +457,7 @@ func (store *Store) queueSnapshotChanges(ctx context.Context, taskID string, sna
 			}
 			encodedCurrent := current.Get(key)
 			if encodedCurrent == nil {
-				if err := enqueue(pending, PendingEvent{Path: string(key), Kind: syncer.ChangeDelete}); err != nil {
+				if err := enqueueScan(pending, key, syncer.ChangeDelete); err != nil {
 					return err
 				}
 				continue
@@ -437,8 +466,8 @@ func (store *Store) queueSnapshotChanges(ctx context.Context, taskID string, sna
 			if err := json.Unmarshal(encodedCurrent, &record); err != nil {
 				return err
 			}
-			if record.Epoch != epoch {
-				if err := enqueue(pending, PendingEvent{Path: string(key), Kind: syncer.ChangeDelete}); err != nil {
+			if !epochs[record.Epoch] {
+				if err := enqueueScan(pending, key, syncer.ChangeDelete); err != nil {
 					return err
 				}
 			}
@@ -449,7 +478,7 @@ func (store *Store) queueSnapshotChanges(ctx context.Context, taskID string, sna
 			if err := json.Unmarshal(value, &record); err != nil {
 				return err
 			}
-			if record.Epoch != epoch {
+			if !epochs[record.Epoch] {
 				if err := staleCursor.Delete(); err != nil {
 					return err
 				}
@@ -525,6 +554,40 @@ func (store *Store) EnqueueSubtreeDelete(ctx context.Context, taskID, relativePa
 			return enqueue(pending, PendingEvent{Path: path, Kind: syncer.ChangeDelete})
 		})
 	})
+}
+
+func (store *Store) NextWork(ctx context.Context, taskID string) (time.Time, bool, error) {
+	var next time.Time
+	var found bool
+	err := store.db.View(func(tx *bolt.Tx) error {
+		bucket := nestedBucket(tx, pendingBucket, taskID)
+		if bucket == nil {
+			return nil
+		}
+		now := time.Now()
+		cursor := bucket.Cursor()
+		for _, value := cursor.First(); value != nil; _, value = cursor.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			var item PendingEvent
+			if err := json.Unmarshal(value, &item); err != nil {
+				return err
+			}
+			due := item.RetryAt
+			if item.ClaimedUntil.After(due) {
+				due = item.ClaimedUntil
+			}
+			if !found || due.Before(next) {
+				next, found = due, true
+			}
+			if !due.After(now) {
+				break
+			}
+		}
+		return nil
+	})
+	return next, found, err
 }
 
 func (store *Store) Pending(ctx context.Context, taskID string, limit int, now time.Time) ([]PendingEvent, error) {
@@ -604,18 +667,12 @@ func (store *Store) Complete(ctx context.Context, taskID string, item PendingEve
 		return err
 	}
 	return store.updatePending(ctx, taskID, item, func(bucket *bolt.Bucket, current PendingEvent) error {
-		if current.Revision != item.Revision {
-			return nil
-		}
 		return bucket.Delete([]byte(item.Path))
 	})
 }
 
 func (store *Store) ReleasePending(ctx context.Context, taskID string, item PendingEvent) error {
 	return store.updatePending(ctx, taskID, item, func(bucket *bolt.Bucket, current PendingEvent) error {
-		if current.Revision != item.Revision {
-			return nil
-		}
 		current.ClaimedUntil = time.Time{}
 		encoded, err := json.Marshal(current)
 		if err != nil {
@@ -630,9 +687,6 @@ func (store *Store) RetryPending(ctx context.Context, taskID string, item Pendin
 		return errors.New("retry cause is required")
 	}
 	return store.updatePending(ctx, taskID, item, func(bucket *bolt.Bucket, current PendingEvent) error {
-		if current.Revision != item.Revision {
-			return nil
-		}
 		current.Attempts++
 		current.LastError = cause.Error()
 		current.RetryAt = time.Now().Add(delay).UTC()
@@ -665,6 +719,20 @@ func (store *Store) updatePending(ctx context.Context, taskID string, item Pendi
 		var current PendingEvent
 		if err := json.Unmarshal(encoded, &current); err != nil {
 			return err
+		}
+		if current.Revision != item.Revision {
+			if !item.ClaimedUntil.IsZero() && current.ClaimedUntil.Equal(item.ClaimedUntil) {
+				current.ClaimedUntil = time.Time{}
+				updated, err := json.Marshal(current)
+				if err != nil {
+					return err
+				}
+				return bucket.Put([]byte(cleanPath), updated)
+			}
+			return nil
+		}
+		if !current.ClaimedUntil.Equal(item.ClaimedUntil) {
+			return nil
 		}
 		return update(bucket, current)
 	})
@@ -727,21 +795,24 @@ func nestedBucket(tx *bolt.Tx, root []byte, taskID string) *bolt.Bucket {
 	return tx.Bucket(root).Bucket([]byte(taskID))
 }
 
+func enqueueScan(bucket *bolt.Bucket, key []byte, kind syncer.ChangeKind) error {
+	if bucket.Get(key) != nil {
+		return nil
+	}
+	return enqueue(bucket, PendingEvent{Path: string(key), Kind: kind})
+}
+
 func enqueue(bucket *bolt.Bucket, item PendingEvent) error {
 	if encoded := bucket.Get([]byte(item.Path)); encoded != nil {
 		var current PendingEvent
 		if err := json.Unmarshal(encoded, &current); err != nil {
 			return err
 		}
-		if current.Kind == item.Kind && current.IsDir == item.IsDir {
-			if current.ClaimedUntil.IsZero() && current.RetryAt.IsZero() {
-				return nil
-			}
-			item.Attempts = 0
-			item.Revision = current.Revision + 1
-		} else {
-			item.Revision = current.Revision + 1
+		if current.Kind == item.Kind && current.IsDir == item.IsDir && current.ClaimedUntil.IsZero() && current.RetryAt.IsZero() {
+			return nil
 		}
+		item.Revision = current.Revision + 1
+		item.ClaimedUntil = current.ClaimedUntil
 	} else {
 		item.Revision = 1
 	}
@@ -770,5 +841,5 @@ func sameVersion(left, right syncer.Snapshot) bool {
 	if !left.Exists {
 		return true
 	}
-	return left.Version == right.Version
+	return left.Version == right.Version && (left.ContentID == "" || right.ContentID == "" || left.ContentID == right.ContentID)
 }

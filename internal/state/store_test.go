@@ -180,6 +180,10 @@ func TestStaleWorkerCannotAcknowledgeNewerEvent(t *testing.T) {
 	if err := store.Enqueue(ctx, task.ID, syncer.Change{Path: "file.txt", Kind: syncer.ChangeDelete}); err != nil {
 		t.Fatal(err)
 	}
+	second, err := store.ClaimPending(ctx, task.ID, 1, time.Now(), time.Minute)
+	if err != nil || len(second) != 0 {
+		t.Fatalf("a second worker took an active path: %#v, %v", second, err)
+	}
 	if err := store.Complete(ctx, task.ID, claimed[0]); err != nil {
 		t.Fatal(err)
 	}

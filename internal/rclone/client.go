@@ -9,11 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,8 @@ type Options struct {
 	ConfigPath     string
 	Environment    []string
 	StartupTimeout time.Duration
+	Transfers      int
+	Checkers       int
 }
 
 type Entry struct {
@@ -47,6 +50,7 @@ type Client struct {
 	processDone chan struct{}
 	processErr  error
 	close       sync.Once
+	fastHashes  sync.Map
 }
 
 func Start(ctx context.Context, options Options) (*Client, error) {
@@ -58,14 +62,6 @@ func Start(ctx context.Context, options Options) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("find rclone executable: %w", err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, fmt.Errorf("allocate local RC port: %w", err)
-	}
-	address := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		return nil, fmt.Errorf("release local RC port: %w", err)
-	}
 	username, err := randomCredential()
 	if err != nil {
 		return nil, err
@@ -76,30 +72,34 @@ func Start(ctx context.Context, options Options) (*Client, error) {
 	}
 	arguments := []string{
 		"rcd",
-		"--rc-addr", address,
-		"--rc-user", username,
-		"--rc-pass", rcPass,
-		"--log-level", "ERROR",
+		"--rc-addr", "127.0.0.1:0", "--rc-no-auth=false",
+		"--use-json-log", "--log-level", "NOTICE",
 	}
-	if configPath := strings.TrimSpace(options.ConfigPath); configPath != "" {
-		arguments = append(arguments, "--config", configPath)
+	if options.Transfers > 0 {
+		arguments = append(arguments, "--transfers", strconv.Itoa(options.Transfers))
 	}
-	command := exec.CommandContext(ctx, resolvedBinary, arguments...)
-	command.Env = mergeEnvironment(os.Environ(), options.Environment)
+	if options.Checkers > 0 {
+		arguments = append(arguments, "--checkers", strconv.Itoa(options.Checkers))
+	}
+	options.Binary = resolvedBinary
+	command := options.command(ctx, arguments...)
+	command.Env = append(command.Env, "RCLONE_RC_USER="+username, "RCLONE_RC_PASS="+rcPass)
+	startup := &startupLog{ready: make(chan string, 1)}
 	command.Stdout = io.Discard
-	command.Stderr = io.Discard
+	command.Stderr = startup
 	if err := command.Start(); err != nil {
 		return nil, fmt.Errorf("start rclone RC process: %w", err)
 	}
 
 	client := &Client{
 		command:  command,
-		endpoint: "http://" + address,
 		username: username,
 		rcPass:   rcPass,
 		http: &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			Transport: &http.Transport{
-				Proxy: nil,
+				Proxy:           nil,
+				IdleConnTimeout: 90 * time.Second,
 			},
 		},
 		processDone: make(chan struct{}),
@@ -115,10 +115,18 @@ func Start(ctx context.Context, options Options) (*Client, error) {
 	}
 	startupCtx, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()
+	select {
+	case client.endpoint = <-startup.ready:
+	case <-startupCtx.Done():
+		client.Close()
+		return nil, fmt.Errorf("Rclone 启动超时，请检查配置文件或解锁密码: %w", startupCtx.Err())
+	case <-client.processDone:
+		return nil, errors.New("Rclone 启动失败，请检查程序版本、配置文件或解锁密码")
+	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if _, err := client.call(startupCtx, "core/version", map[string]any{}); err == nil {
+		if _, err := client.call(startupCtx, "config/listremotes", map[string]any{}); err == nil {
 			return client, nil
 		}
 		select {
@@ -132,9 +140,71 @@ func Start(ctx context.Context, options Options) (*Client, error) {
 	}
 }
 
+var prepareProcess = func(*exec.Cmd) {}
+
+func (options Options) command(ctx context.Context, arguments ...string) *exec.Cmd {
+	if options.ConfigPath != "" {
+		arguments = append(arguments, "--config", options.ConfigPath)
+	}
+	command := exec.CommandContext(ctx, options.Binary, arguments...)
+	prepareProcess(command)
+	for _, item := range mergeEnvironment(os.Environ(), options.Environment) {
+		key, _, _ := strings.Cut(item, "=")
+		key = strings.ToUpper(key)
+		if strings.HasPrefix(key, "RCLONE_RC_") || key == "RCLONE_RC" || key == "RCLONE_LOG_FILE" || key == "RCLONE_LOG_SYSTEMD" || key == "RCLONE_SYSLOG" {
+			continue
+		}
+		command.Env = append(command.Env, item)
+	}
+	command.Env = append(command.Env, "RCLONE_ASK_PASSWORD=false")
+	return command
+}
+
+var logAddress = regexp.MustCompile(`^Serving remote control on (http://127\.0\.0\.1:[0-9]{1,5})/?$`)
+
+type startupLog struct {
+	ready chan string
+	data  []byte
+	done  bool
+}
+
+func (output *startupLog) Write(chunk []byte) (int, error) {
+	if !output.done {
+		output.data = append(output.data, chunk...)
+		for {
+			line, tail, found := bytes.Cut(output.data, []byte("\n"))
+			if !found {
+				break
+			}
+			output.data = tail
+			var entry struct {
+				Msg string `json:"msg"`
+			}
+			if json.Unmarshal(line, &entry) != nil {
+				continue
+			}
+			if match := logAddress.FindStringSubmatch(entry.Msg); match != nil {
+				output.ready <- match[1]
+				output.done = true
+				output.data = nil
+				break
+			}
+		}
+		if len(output.data) > 65536 {
+			output.data = nil
+		}
+	}
+	return len(chunk), nil
+}
+
+func (client *Client) Done() <-chan struct{} { return client.processDone }
+
 func (client *Client) Close() error {
 	var closeErr error
 	client.close.Do(func() {
+		if client.http != nil {
+			client.http.CloseIdleConnections()
+		}
 		if client.command == nil || client.command.Process == nil {
 			return
 		}
@@ -156,14 +226,17 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 	if visit == nil {
 		return errors.New("list visitor is required")
 	}
-	parameters := map[string]any{
-		"fs":     filesystem,
-		"remote": "",
-		"opt": map[string]any{
-			"recurse":  recursive,
-			"showHash": true,
-		},
+	listOptions := map[string]any{"recurse": recursive, "noMimeType": true}
+	if _, known := client.fastHashes.Load(filesystem); !known && recursive && client.command != nil {
+		if _, err := client.FSInfo(ctx, filesystem); err != nil {
+			return err
+		}
 	}
+	if available, _ := client.fastHashes.Load(filesystem); available == true {
+		listOptions["showHash"] = true
+		listOptions["hashTypes"] = []string{"md5", "sha1", "sha256"}
+	}
+	parameters := map[string]any{"fs": filesystem, "remote": "", "opt": listOptions}
 	response, err := client.request(ctx, "operations/list", parameters)
 	if err != nil {
 		return err
@@ -180,6 +253,7 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 	if token != json.Delim('{') {
 		return errors.New("invalid Rclone list response")
 	}
+	foundList := false
 	for decoder.More() {
 		keyToken, err := decoder.Token()
 		if err != nil {
@@ -196,6 +270,10 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 			}
 			continue
 		}
+		if foundList {
+			return errors.New("duplicate Rclone list")
+		}
+		foundList = true
 		arrayToken, err := decoder.Token()
 		if err != nil {
 			return err
@@ -216,8 +294,16 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 			return err
 		}
 	}
-	_, err = decoder.Token()
-	return err
+	if _, err = decoder.Token(); err != nil {
+		return err
+	}
+	if !foundList {
+		return errors.New("missing Rclone list")
+	}
+	if _, err = decoder.Token(); err != io.EOF {
+		return errors.New("invalid trailing Rclone list data")
+	}
+	return nil
 }
 
 func (client *Client) Stat(ctx context.Context, filesystem, relativePath string) (Entry, error) {
@@ -225,7 +311,8 @@ func (client *Client) Stat(ctx context.Context, filesystem, relativePath string)
 		"fs":     filesystem,
 		"remote": relativePath,
 		"opt": map[string]any{
-			"showHash": true,
+			"showHash":  true,
+			"hashTypes": []string{"md5", "sha1", "sha256"},
 		},
 	})
 	if err != nil {
@@ -236,24 +323,46 @@ func (client *Client) Stat(ctx context.Context, filesystem, relativePath string)
 		return Entry{}, decodeRCError(response)
 	}
 	var result struct {
-		Item Entry `json:"item"`
+		Item json.RawMessage `json:"item"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 		return Entry{}, err
 	}
-	if result.Item.Path == "" && result.Item.Name == "" && result.Item.ID == "" && result.Item.ModTime.IsZero() {
+	if string(result.Item) == "null" {
 		return Entry{}, ErrRemoteNotFound
 	}
-	return result.Item, nil
+	var item Entry
+	if err := json.Unmarshal(result.Item, &item); err != nil || (!item.IsDir && item.Path == "" && item.Name == "") {
+		return Entry{}, errors.New("invalid Rclone stat response")
+	}
+	return item, nil
 }
 
 func (client *Client) CopyFile(ctx context.Context, sourceFS, sourcePath, destinationFS, destinationPath string) error {
-	response, err := client.request(ctx, "operations/copyfile", map[string]any{
+	return client.copy(ctx, sourceFS, sourcePath, destinationFS, destinationPath, false)
+}
+
+func (client *Client) CopyNew(ctx context.Context, sourceFS, sourcePath, destinationFS, destinationPath string) error {
+	if _, err := client.Stat(ctx, destinationFS, destinationPath); !errors.Is(err, ErrRemoteNotFound) {
+		if err == nil {
+			return errors.New("目标文件已存在，请更换名称")
+		}
+		return err
+	}
+	return client.copy(ctx, sourceFS, sourcePath, destinationFS, destinationPath, true)
+}
+
+func (client *Client) copy(ctx context.Context, sourceFS, sourcePath, destinationFS, destinationPath string, immutable bool) error {
+	parameters := map[string]any{
 		"srcFs":     sourceFS,
 		"srcRemote": sourcePath,
 		"dstFs":     destinationFS,
 		"dstRemote": destinationPath,
-	})
+	}
+	if immutable {
+		parameters["_config"] = map[string]any{"Immutable": true}
+	}
+	response, err := client.request(ctx, "operations/copyfile", parameters)
 	if err != nil {
 		return err
 	}
@@ -300,14 +409,10 @@ func (client *Client) call(ctx context.Context, method string, parameters any) (
 		return nil, err
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, decodeRCError(response)
 	}
-	return body, nil
+	return io.ReadAll(io.LimitReader(response.Body, 4<<20))
 }
 
 func (client *Client) request(ctx context.Context, method string, parameters any) (*http.Response, error) {
@@ -332,23 +437,23 @@ func decodeRCError(response *http.Response) error {
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result); err != nil {
 		return fmt.Errorf("rclone RC returned HTTP %d", response.StatusCode)
 	}
-	message := strings.TrimSpace(result.Error)
-	if isNotFoundMessage(message) {
-		return fmt.Errorf("%w: %s", ErrRemoteNotFound, message)
+	message := strings.ToLower(strings.TrimSpace(result.Error))
+	switch {
+	case message == "object not found" || message == "file not found":
+		return ErrRemoteNotFound
+	case strings.Contains(message, "directory not found") || strings.Contains(message, "bucket not found"):
+		return errors.New("远端目录或存储桶不存在，请检查路径")
+	case strings.Contains(message, "proxy") || strings.Contains(message, "socks"):
+		return errors.New("代理连接失败，请检查网络设置")
+	case strings.Contains(message, "unauthorized") || strings.Contains(message, "401") || strings.Contains(message, "oauth") || strings.Contains(message, "token"):
+		return errors.New("远端认证失败，请检查授权或重新连接")
+	case strings.Contains(message, "permission") || strings.Contains(message, "access denied") || strings.Contains(message, "403"):
+		return errors.New("访问被拒绝，请检查存储权限")
+	case strings.Contains(message, "timeout") || strings.Contains(message, "connection") || strings.Contains(message, "dial tcp"):
+		return errors.New("远端连接失败，请检查网络或代理")
+	default:
+		return fmt.Errorf("Rclone 操作失败 (HTTP %d)，请检查存储配置和路径", response.StatusCode)
 	}
-	if message == "" {
-		return fmt.Errorf("rclone RC returned HTTP %d", response.StatusCode)
-	}
-	return fmt.Errorf("rclone RC: %s", message)
-}
-
-func isNotFoundMessage(message string) bool {
-	message = strings.ToLower(message)
-	return strings.Contains(message, "object not found") ||
-		strings.Contains(message, "file not found") ||
-		strings.Contains(message, "directory not found") ||
-		strings.Contains(message, "doesn't exist") ||
-		strings.Contains(message, "does not exist")
 }
 
 func randomCredential() (string, error) {

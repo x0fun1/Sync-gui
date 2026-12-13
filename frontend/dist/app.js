@@ -1,42 +1,347 @@
-const statusTitle = document.getElementById("status-title");
-const statusDescription = document.getElementById("status-description");
-const statusPill = document.getElementById("status-pill");
-const taskCount = document.getElementById("task-count");
-const activeCount = document.getElementById("active-count");
-const recentChange = document.getElementById("recent-change");
-const tasksView = document.getElementById("tasks-view");
-const settingsView = document.getElementById("settings-view");
+"use strict";
 
-document.querySelectorAll("[data-page]").forEach((button) => {
-  button.addEventListener("click", () => {
-    const showSettings = button.dataset.page === "settings";
-    tasksView.hidden = showSettings;
-    settingsView.hidden = !showSettings;
-    document.querySelectorAll("[data-page]").forEach((item) => item.classList.toggle("active", item === button));
-  });
-});
+const byId = (id) => document.getElementById(id);
+const api = window.go?.main?.App;
+const pages = ["tasks", "storage", "transfers", "history", "settings"];
+const titles = {
+  setup: "等待配置", idle: "服务就绪", running: "监听中", working: "正在同步",
+  error: "需要处理", busy: "正在准备",
+};
+const transfers = {
+  upload: ["上传", "upload"], download: ["下载", "download"], deleteLocal: ["删除本地文件", "trash"],
+  deleteRemote: ["删除远端文件", "trash"], conflict: ["保留冲突", "alert"], error: ["操作失败", "alert"],
+  task: ["同步任务", "sync"], auth: ["存储认证", "key"], install: ["安装引擎", "cube"],
+  settings: ["偏好设置", "settings"], cancel: ["已取消", "close"], pending: ["等待传输", "clock"],
+  paused: ["已暂停", "pause"], retry: ["等待重试", "refresh"],
+};
+let currentPage = "tasks";
+let statusData = { tasks: [], rclone: {}, running: {}, issues: {}, active: {}, queue: [], history: [] };
+let toastTimer;
 
-function renderStatus(status) {
-  statusTitle.textContent = status.state === "running" ? "自动同步运行中" : "同步服务已启动";
-  statusDescription.textContent = status.description;
-  statusPill.textContent = status.state === "running" ? "运行中" : "待配置";
-  taskCount.textContent = String(status.taskCount);
-  activeCount.textContent = String(status.activeTasks);
-  recentChange.textContent = status.recentChange || "暂无变更";
+function el(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text != null) element.textContent = text;
+  return element;
 }
 
-async function loadStatus() {
+function block(className, ...parts) {
+  const element = el("div", className);
+  element.append(...parts.filter(Boolean));
+  return element;
+}
+
+function button(label, action, symbol, className = "", id = "") {
+  const control = el("button", className);
+  control.type = "button";
+  control.dataset.action = action;
+  control.dataset.id = id;
+  if (symbol) control.append(icon(symbol));
+  control.append(label);
+  return control;
+}
+
+function describeTime(iso) {
+  if (!iso || iso.startsWith("0001")) return "";
+  return new Date(iso).toLocaleString("zh-CN", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  });
+}
+
+function notify(message, failed = false) {
+  const dialog = document.querySelector("dialog[open] .form-error");
+  if (dialog) {
+    dialog.textContent = message;
+    dialog.hidden = false;
+    dialog.classList.toggle("success", !failed);
+    dialog.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  const toast = byId("toast");
+  toast.textContent = message;
+  toast.hidden = false;
+  toast.classList.toggle("failed", failed);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, failed ? 7000 : 3500);
+}
+
+function confirmAction(title, text, accept, danger = false) {
+  const dialog = byId("confirm-dialog");
+  byId("confirm-title").textContent = title;
+  byId("confirm-text").textContent = text;
+  byId("confirm-ok").textContent = accept;
+  byId("confirm-ok").classList.toggle("danger", danger);
+  dialog.returnValue = "";
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true });
+    dialog.showModal();
+  });
+}
+
+async function run(control, job) {
+  if (control?.disabled) return;
+  if (!api) {
+    notify("无法连接桌面服务，请重新启动 Rclone Sync。", true);
+    return;
+  }
+  if (control) {
+    control.disabled = true;
+    control.setAttribute("aria-busy", "true");
+  }
+  const notice = document.querySelector("dialog[open] .form-error");
+  if (notice) notice.hidden = true;
   try {
-    const status = await window.go.main.App.GetStatus();
-    renderStatus(status);
+    await job();
   } catch (error) {
-    statusTitle.textContent = "同步服务暂不可用";
-    statusDescription.textContent = String(error);
-    statusPill.textContent = "错误";
+    notify(String(error?.message || error), true);
+  } finally {
+    if (control) {
+      control.disabled = false;
+      control.removeAttribute("aria-busy");
+    }
   }
 }
 
-loadStatus();
-if (window.runtime?.EventsOn) {
-  window.runtime.EventsOn("sync:status", renderStatus);
+function navigate(page, tab = "rclone") {
+  currentPage = page;
+  for (const name of pages) byId(name).hidden = name !== page;
+  document.querySelectorAll("aside [data-page]").forEach((item) => {
+    const selected = item.dataset.page === page;
+    item.classList.toggle("selected", selected);
+    if (selected) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  });
+  if (page === "settings") switchTab(tab);
+  renderPage();
+  document.querySelector("main").scrollTop = 0;
 }
+
+function empty(symbol, title, message, action) {
+  return block("card empty", block("title-icon", icon(symbol)), el("h2", "", title), el("p", "", message), action);
+}
+
+function installed() {
+  return Boolean(statusData.rclone.version && !statusData.rclone.issue);
+}
+
+function connected() {
+  return installed() && statusData.rclone.remotes?.length > 0;
+}
+
+function hero() {
+  const title = connected() ? "开始第一次同步" : installed() ? "连接你的云端存储" : "准备好你的同步工具";
+  const description = connected() ? "选一个本地文件夹和一个远端目录。设置完成后，文件变化会自动在两端同步。"
+    : installed() ? "已检测到 Rclone。连接云盘或对象存储后，就能让本地文件夹与云端保持同步。"
+    : "先安装或选择 Rclone，再连接常用的云盘与对象存储。现在也可以保存本地任务草稿。";
+  const action = connected() ? button("新建同步任务", "new-task", "plus", "primary")
+    : installed() ? button("添加存储连接", "connect", "plus", "primary")
+    : button("配置 Rclone", "open-rclone", "cube", "primary");
+  const illustration = el("img");
+  illustration.src = "/welcome.svg";
+  illustration.alt = "";
+  return block("hero", block("hero-copy", el("h2", "", title), el("p", "", description), action), illustration);
+}
+
+function checklist() {
+  const rows = [
+    ["cube", "配置 Rclone", installed() ? "已检测到 " + statusData.rclone.version : "下载引擎或选择本机程序", installed(), "open-rclone"],
+    ["cloud", "连接存储", connected() ? "已配置 " + statusData.rclone.remotes.length + " 个连接" : "登录云存储或使用已有配置", connected(), connected() ? "storage" : "connect"],
+    ["folder", "新建同步任务", "选择本地文件夹和远端目录", false, "new-task"],
+  ];
+  const list = block("card checklist", block("card-head", el("h2", "grow", "开始使用"), el("small", "", rows.filter((row) => row[3]).length + " / 3 已完成")));
+  for (const [symbol, title, text, complete, action] of rows) {
+    const row = button("", action, null, "step");
+    row.append(block("title-icon " + (complete ? "green" : ""), icon(complete ? "check" : symbol)),
+      block("grow", el("b", "", title), el("small", "", text)), icon("next"));
+    list.append(row);
+  }
+  return list;
+}
+
+function taskCard(task) {
+  const { running, issues, active, queue } = statusData;
+  const started = running[task.id];
+  const working = Object.entries(active).find(([key]) => key.startsWith(task.id + "/"))?.[1];
+  const pending = queue.find((item) => item.task === task.name && item.action === "retry");
+  const issue = issues[task.id] || pending?.message || "";
+  const state = task.draft ? "草稿" : issue ? "需要处理" : working ? "同步中" : started ? "监听中" : task.enabled ? "等待连接" : "已暂停";
+  const badge = el("span", "badge " + (issue ? "red" : started ? "ok" : ""), state);
+  const action = task.draft ? button("完成配置", "edit-task", "arrow", "", task.id)
+    : started ? button("暂停", "pause", "pause", "", task.id) : button("启用", "resume", "play", "", task.id);
+  const edit = button("", "edit-task", "sliders", "plain", task.id);
+  edit.title = "修改名称和检查间隔";
+  edit.setAttribute("aria-label", "编辑任务 " + task.name);
+  const remove = button("", "remove", "trash", "plain remove", task.id);
+  remove.title = "移除任务";
+  remove.setAttribute("aria-label", "移除任务 " + task.name);
+  const row = block("card task-card",
+    block("card-head", block("title-icon", icon("folder")), block("grow", el("h2", "", task.name)), badge, action, !task.draft && edit, remove),
+    block("roots", block("path", icon("tray"), el("span", "", task.localRoot)),
+      icon("sync"), block("path", icon("cloud"), el("span", "", task.remoteRoot || "待选择存储连接"))));
+  if (issue) row.append(el("div", "task-warning", issue));
+  if (!task.draft) {
+    const previous = describeTime(task.lastSuccessfulSyncAt);
+    row.append(block("task-foot", el("small", "", "远端每 " + task.remotePollSeconds + " 秒检查"),
+      el("small", "grow", working ? transfers[working.action][0] + " · " + working.path : previous ? "最近完成 " + previous : "等待首次同步")));
+  }
+  return row;
+}
+
+function renderTasks() {
+  const tasks = statusData.tasks;
+  const content = byId("task-content");
+  byId("task-count").textContent = tasks.length || "";
+  byId("task-summary").textContent = tasks.length ? statusData.description : "本地更改自动上传，云端更改自动下载";
+  content.replaceChildren();
+  if (tasks.length === 0) {
+    content.append(hero(), checklist());
+  } else {
+    if (!connected()) {
+      content.append(block("notice inline", el("span", "grow", statusData.description), button("配置存储", "connect", "next", "link")));
+    }
+    content.append(...tasks.map(taskCard));
+    const recent = statusData.history.filter((entry) => entry.path).slice(0, 4);
+    if (recent.length) {
+      const panel = activityList("最近传输", recent);
+      panel.classList.add("recent");
+      panel.firstElementChild.lastElementChild.replaceWith(button("全部记录", "history", "clock", "link"));
+      content.append(panel);
+    }
+  }
+}
+
+function renderStorage() {
+  const content = byId("storage-content");
+  content.replaceChildren();
+  if (!connected()) {
+    content.append(hero());
+    return;
+  }
+  for (const remote of statusData.rclone.remotes) {
+    const actions = block("actions", button("测试连接", "test-remote", "pulse", "", remote.name));
+    if (remote.source === "file" && ["drive","onedrive","dropbox","box","google photos","pcloud"].includes(remote.type)) {
+      actions.append(button("重新授权", "reconnect", "key", "", remote.name));
+    }
+    actions.append(button("创建任务", "pair", "plus", "", remote.name));
+    content.append(block("card card-head connection", block("title-icon", icon("cloud")),
+      block("grow", el("h2", "", remote.name), el("p", "", remote.type + (remote.source === "environment" ? " · 环境变量" : " · 配置文件"))), actions));
+  }
+}
+
+function activityRow(item) {
+  const [label, symbol] = transfers[item.action] || ["传输", "file"];
+  const tone = item.action === "error" || item.action === "retry" ? "red" : item.action === "download" ? "green" : "";
+  return block("activity-row", block("title-icon " + tone, icon(symbol)),
+    block("grow", el("b", "", [label, item.path].filter(Boolean).join(" · ")),
+      el("small", "", [item.task, item.message].filter(Boolean).join(" · "))), el("small", "time", describeTime(item.at)));
+}
+
+function activityList(title, items) {
+  return block("card", block("card-head", el("h2", "grow", title), el("small", "", String(items.length))), ...items.map(activityRow));
+}
+
+function renderTransfers() {
+  const { active, queue, history } = statusData;
+  const content = byId("transfer-content");
+  content.replaceChildren();
+  if (Object.keys(active).length) {
+    const current = activityList("进行中", Object.values(active));
+    if (active.manual) current.firstElementChild.append(button("取消手动传输", "cancel-transfer", "close"));
+    content.append(current);
+  } else if (!queue.length) {
+    content.append(empty("transfer", "没有正在传输的文件", "自动同步和手动上传、下载的文件会显示在这里"));
+  }
+  if (queue.length) content.append(activityList(queue.length === 50 ? "等待处理 · 前 50 条" : "等待处理", queue));
+  const recent = history.filter((item) => item.path || item.action === "error").slice(0, 8);
+  if (recent.length) content.append(activityList("最近处理", recent));
+}
+
+function renderPage() {
+  if (currentPage === "tasks") renderTasks();
+  if (currentPage === "storage") renderStorage();
+  if (currentPage === "transfers") renderTransfers();
+  if (currentPage === "history") {
+    const history = statusData.history;
+    byId("history-content").replaceChildren(history.length ? activityList("本次运行", history) : empty("clock", "还没有活动记录", "完成配置、传输文件或遇到问题后，可在此查看详情"));
+  }
+  if (currentPage === "settings") renderEngine();
+}
+
+function render(status) {
+  statusData = {
+    ...status, tasks: status.tasks || [], rclone: status.rclone || {}, history: status.history || [],
+    running: status.running || {}, issues: status.issues || {}, queue: status.queue || [], active: status.active || {},
+  };
+  byId("task-count").textContent = statusData.tasks.length || "";
+  byId("active-count").textContent = Object.keys(statusData.active).length || "";
+  byId("dot").className = "dot " + status.state;
+  byId("engine-state").textContent = titles[status.state] || "等待配置";
+  byId("engine-state").title = status.description || "";
+  byId("engine-version").textContent = statusData.rclone.version ? "Rclone " + statusData.rclone.version : "Rclone 未就绪";
+  byId("footer-network").textContent = status.network || "";
+  renderPage();
+}
+
+const actions = {
+  history: () => navigate("history"),
+  quit: async () => {
+    if (await confirmAction("退出 Rclone Sync", "退出后会停止文件监听和传输。下次打开将自动恢复已启用的任务。", "退出程序")) await api.Quit();
+  },
+  "open-rclone": () => navigate("settings"),
+  storage: () => navigate("storage"),
+  "new-task": () => openTask(),
+  "edit-task": (id) => openTask(statusData.tasks.find((task) => task.id === id)),
+  pair: (name) => openTask(null, name),
+  connect: () => openAuth(),
+  reconnect: (name) => openAuth(name),
+  upload: () => openFile("upload"),
+  download: () => openFile("download"),
+  "cancel-transfer": () => api.CancelTransfer(),
+  "test-remote": async (name) => {
+    await api.CheckRemote(name, "");
+    notify("已成功访问 " + name);
+  },
+  pause: (id) => api.SetEnabled(id, false),
+  resume: (id) => api.SetEnabled(id, true),
+  remove: async (id) => {
+    const task = statusData.tasks.find((item) => item.id === id);
+    if (!task) return;
+    if (await confirmAction("移除任务", "移除“" + task.name + "”的任务配置、索引和等待队列。两端文件都会保留。", "移除", true)) {
+      await api.DeleteTask(id);
+      render(await api.GetStatus());
+      notify("已移除任务，文件已保留");
+    }
+  },
+};
+
+document.addEventListener("click", (event) => {
+  const target = event.target.closest("button");
+  if (!target) return;
+  const { page, setting, help, close, pick, reset, action, id } = target.dataset;
+  if (page) navigate(page);
+  else if (setting) navigate("settings", setting);
+  else if (close !== undefined) target.closest("dialog").close();
+  else if (help) run(target, () => api.OpenHelp(help));
+  else if (pick) run(target, () => selectPath(pick, target.dataset.target));
+  else if (reset) {
+    byId(reset).value = "";
+    markChanged();
+  } else if (action) run(target, () => actions[action](id));
+});
+
+async function boot() {
+  if (!api) {
+    render({ state: "error", description: "桌面服务不可用" });
+    notify("请在 Rclone Sync 桌面窗口中打开此页面", true);
+    return;
+  }
+  window.runtime?.EventsOn("sync:status", render);
+  try {
+    render(await api.GetStatus());
+    await loadPreferences();
+  } catch (error) {
+    notify(String(error), true);
+  }
+}
+
+window.addEventListener("DOMContentLoaded", boot);

@@ -1,95 +1,250 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light" />
-    <title>Rclone Sync</title>
-    <link rel="stylesheet" href="/style.css" />
-  </head>
-  <body>
-    <div class="app-shell">
-      <aside class="sidebar">
-        <div class="brand"><span class="brand-mark">↔</span><span>Rclone Sync</span></div>
-        <nav aria-label="主导航">
-          <button class="nav-item active" data-page="tasks"><span>⟳</span>同步任务</button>
-          <button class="nav-item" disabled><span>⇅</span>传输队列</button>
-          <button class="nav-item" disabled><span>☁</span>存储连接</button>
-          <button class="nav-item" disabled><span>≡</span>活动记录</button>
-        </nav>
-        <div class="sidebar-bottom"><button class="nav-item" data-page="settings"><span>⚙</span>设置</button></div>
-      </aside>
-
-      <main class="main-content">
-        <div id="tasks-view" class="page-view">
-        <header class="topbar">
-          <div>
-            <p class="eyebrow">同步控制中心</p>
-            <h1>同步任务</h1>
-          </div>
-          <button class="primary-button" disabled title="任务配置将在下一阶段接入">＋ 添加同步任务</button>
-        </header>
-
-        <section class="status-banner" aria-live="polite">
-          <div class="status-icon">⟳</div>
-          <div class="status-copy">
-            <strong id="status-title">正在启动</strong>
-            <span id="status-description">正在连接本地同步服务…</span>
-          </div>
-          <span class="status-pill" id="status-pill">启动中</span>
-        </section>
-
-        <section class="summary-grid" aria-label="同步概览">
-          <article class="summary-card"><span>同步任务</span><strong id="task-count">0</strong><small>自动双向同步</small></article>
-          <article class="summary-card"><span>正在传输</span><strong id="active-count">0</strong><small>传输由后台处理</small></article>
-          <article class="summary-card"><span>最近变更</span><strong class="summary-muted" id="recent-change">暂无变更</strong><small>本地与云端自动监听</small></article>
-        </section>
-
-        <section class="panel">
-          <div class="panel-heading">
-            <div><h2>任务列表</h2><p>本地与云端的变化将自动双向同步</p></div>
-            <span class="quiet-badge">后台常驻</span>
-          </div>
-          <div class="empty-state">
-            <div class="empty-illustration"><span>▱</span><i>↔</i><span>☁</span></div>
-            <h3>还没有同步任务</h3>
-            <p>添加本地文件夹和 Rclone 存储，即可开始自动双向同步。</p>
-            <span class="coming-soon">任务创建流程正在接入</span>
-          </div>
-        </section>
-
-        <footer class="footer"><span class="engine-dot"></span><span>托盘运行 · 关闭窗口后继续同步</span><span class="footer-spacer"></span><span>Rclone 引擎未配置</span></footer>
-        </div>
-
-        <div id="settings-view" class="page-view" hidden>
-          <header class="topbar">
-            <div><p class="eyebrow">应用偏好</p><h1>设置</h1></div>
-            <span class="quiet-badge">配置接入中</span>
-          </header>
-
-          <section class="panel settings-panel">
-            <div class="panel-heading"><div><h2>同步性能</h2><p>并行数越高，CPU、磁盘、网络和服务端请求占用越高</p></div></div>
-            <div class="settings-body">
-              <label class="setting-row"><span><strong>同时运行的同步任务</strong><small>默认排队执行；性能较强的设备可提高并行任务数</small></span><select disabled><option>1 个任务</option><option>2 个任务</option><option>4 个任务</option><option>8 个任务</option></select></label>
-              <label class="setting-row"><span><strong>单任务文件传输并发</strong><small>对应 Rclone 的 transfers；多任务时总并发约为两项相乘</small></span><input type="number" min="1" max="64" value="4" disabled /></label>
-              <label class="setting-row"><span><strong>单任务检查并发</strong><small>用于目录/对象检查，限制元数据请求和扫描负载</small></span><input type="number" min="1" max="64" value="4" disabled /></label>
-            </div>
-          </section>
-
-          <section class="panel settings-panel">
-            <div class="panel-heading"><div><h2>网络代理</h2><p>应用自己的 Rclone 请求使用此代理，不修改系统代理设置</p></div></div>
-            <div class="settings-body proxy-options">
-              <label class="proxy-choice selected"><input type="radio" name="proxy-mode" checked disabled /><span><strong>跟随系统代理</strong><small>读取操作系统代理和绕过列表；PAC/WPAD 能力依平台而定</small></span></label>
-              <label class="proxy-choice"><input type="radio" name="proxy-mode" disabled /><span><strong>自定义应用代理</strong><small>支持 HTTP、HTTPS 和 SOCKS5；代理凭据保存在系统凭据库</small></span></label>
-              <div class="proxy-fields"><label>代理地址<input type="text" placeholder="例如 socks5h://127.0.0.1:1080" disabled /></label><label>绕过地址<input type="text" placeholder="可选，默认不绕过云端流量" disabled /></label></div>
-              <p class="settings-note">自定义代理连接失败时不会静默直连。设置保存和代理应用将在同步引擎接入后启用。</p>
-            </div>
-          </section>
-
-          <footer class="footer"><span class="engine-dot"></span><span>默认保守并发 · 代理仅作用于本应用</span><span class="footer-spacer"></span><span>暂不可修改</span></footer>
-        </div>
-      </main>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Rclone Sync</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <aside>
+    <div class="brand"><img src="/icon.svg" alt="">Rclone Sync</div>
+    <nav aria-label="主导航">
+      <button data-page="tasks" class="selected"><i data-icon="sync"></i>同步任务<span id="task-count"></span></button>
+      <button data-page="storage"><i data-icon="cloud"></i>存储连接</button>
+      <button data-page="transfers"><i data-icon="transfer"></i>传输队列<span id="active-count"></span></button>
+      <button data-page="history"><i data-icon="clock"></i>活动记录</button>
+    </nav>
+    <div class="sidebar-bottom">
+      <div class="bottom-controls">
+        <button data-page="settings"><i data-icon="settings"></i>设置</button>
+        <button class="exit" data-action="quit" title="退出 Rclone Sync" aria-label="退出程序"><i data-icon="power"></i></button>
+      </div>
+      <div class="engine-state"><span class="dot" id="dot"></span><div><strong id="engine-state">正在启动</strong><small id="engine-version">正在检测 Rclone</small></div></div>
     </div>
-    <script src="/app.js"></script>
-  </body>
+  </aside>
+
+  <main>
+    <section id="tasks" class="page">
+      <header>
+        <div><h1>同步任务</h1><p id="task-summary">在本地文件夹和云端之间自动同步文件</p></div>
+        <button class="primary" data-action="new-task"><i data-icon="plus"></i>新建任务</button>
+      </header>
+      <div id="task-content"></div>
+    </section>
+    <section id="storage" class="page" hidden>
+      <header>
+        <div><h1>存储连接</h1><p>连接云盘和对象存储，或使用已有的 Rclone 配置</p></div>
+        <button class="primary" data-action="connect"><i data-icon="plus"></i>添加连接</button>
+      </header>
+      <div id="storage-content"></div>
+      <div class="hint-row"><i data-icon="file"></i><span>已有配置文件？</span><button class="link" data-setting="rclone">选择 rclone.conf</button></div>
+    </section>
+    <section id="transfers" class="page" hidden>
+      <header>
+        <div><h1>传输队列</h1><p>查看自动同步的进度，或单独传输一个文件</p></div>
+        <div class="actions">
+          <button data-action="download"><i data-icon="download"></i>下载</button>
+          <button data-action="upload" class="primary"><i data-icon="upload"></i>上传</button>
+        </div>
+      </header>
+      <div id="transfer-content"></div>
+    </section>
+    <section id="history" class="page" hidden>
+      <header><div><h1>活动记录</h1><p>保留本次运行最近 80 条记录，退出后清空</p></div></header>
+      <div id="history-content"></div>
+    </section>
+    <section id="settings" class="page" hidden>
+      <header><div><h1>设置</h1><p>管理同步引擎、连接方式和资源占用</p></div></header>
+      <div class="tabs" role="group" aria-label="设置分类">
+        <button data-setting="rclone" class="selected">Rclone</button>
+        <button data-setting="proxy">网络代理</button>
+        <button data-setting="performance">同步性能</button>
+      </div>
+      <form id="settings-form" novalidate>
+        <div id="rclone-settings">
+          <section class="card">
+            <div class="card-head">
+              <div class="title-icon"><i data-icon="cube"></i></div>
+              <div class="grow"><h2>Rclone 引擎</h2><p id="install-state">正在检测程序</p></div>
+              <div class="actions">
+                <button type="button" data-action="detect"><i data-icon="refresh"></i>重新检测</button>
+                <button type="button" class="primary" data-action="install"><i data-icon="download"></i><span id="install-label">下载并安装</span></button>
+              </div>
+            </div>
+            <div class="fields">
+              <div id="install-progress" hidden><progress max="100" value="0"></progress><small></small></div>
+              <div id="installation-issue" class="notice" hidden></div>
+              <div class="field">
+                <label for="binary">程序位置</label>
+                <div class="inline">
+                  <input id="binary" placeholder="自动查找 Rclone" spellcheck="false">
+                  <button type="button" data-pick="binary" data-target="binary">选择程序</button>
+                  <button type="button" class="link" data-reset="binary">自动查找</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="config">配置文件</label>
+                <div class="inline">
+                  <input id="config" placeholder="使用 Rclone 默认配置文件" spellcheck="false">
+                  <button type="button" data-pick="config" data-target="config">选择文件</button>
+                  <button type="button" class="link" data-reset="config">默认路径</button>
+                </div>
+                <small>只使用你信任的程序和配置。切换文件后，原配置下的任务会停止。</small>
+              </div>
+              <details id="unlock-details">
+                <summary>配置文件已加密？</summary>
+                <div class="inline">
+                  <input id="unlock-secret" type="password" autocomplete="off" aria-label="配置文件密码" placeholder="仅用于本次运行">
+                  <button type="button" data-action="unlock">解锁配置</button>
+                </div>
+              </details>
+            </div>
+          </section>
+          <section class="card">
+            <div class="card-head">
+              <div class="title-icon green"><i data-icon="key"></i></div>
+              <div class="grow"><h2>存储认证</h2><p id="connection-count"></p></div>
+              <button type="button" data-action="connect"><i data-icon="plus"></i>添加连接</button>
+              <button type="button" class="link" data-page="storage">管理连接</button>
+            </div>
+            <div class="fields help">
+              <details>
+                <summary>怎样安装 Rclone 并完成认证？</summary>
+                <ol>
+                  <li>选择“下载并安装”。应用从官网下载兼容版本，校验 SHA-256 后安装到用户目录。已有 Rclone 时可直接选择程序并保存。</li>
+                  <li>选择“添加连接”，输入连接名并选择服务商。跟随向导填写参数，授权由 Rclone 完成。浏览器登录时请在授权成功后返回。</li>
+                  <li>在“存储连接”中测试访问，再创建任务。命令行用户也可以运行 <code>rclone config</code>，在本页选择对应的配置文件。</li>
+                </ol>
+                <div class="actions"><button type="button" class="link" data-help="download">官方下载</button><button type="button" class="link" data-help="install">安装说明</button><button type="button" class="link" data-help="config">配置文档</button></div>
+              </details>
+              <details>
+                <summary>Google Drive、AWS S3 和 PikPak 怎样授权？</summary>
+                <p>Google Drive 选择 drive，按 Google 的说明创建自己的 OAuth 客户端，选择访问范围，再在浏览器中登录。</p>
+                <p>AWS 选择 s3 和 AWS，使用凭据链或填写访问密钥，选择区域。新建任务时，远端目录以存储桶名称开头。</p>
+                <p>PikPak 选择 pikpak，按服务商提示填写登录信息和验证信息。其他服务商以当前 Rclone 版本提供的选项为准。</p>
+                <div class="actions"><button type="button" class="link" data-help="drive">Google Drive</button><button type="button" class="link" data-help="s3">AWS S3</button><button type="button" class="link" data-help="pikpak">PikPak</button><button type="button" class="link" data-help="providers">全部服务商</button></div>
+              </details>
+            </div>
+          </section>
+        </div>
+        <div id="proxy-settings" hidden>
+          <section class="card">
+            <div class="card-head">
+              <div class="title-icon"><i data-icon="network"></i></div>
+              <div class="grow"><h2>网络代理</h2><p id="network-state">仅对本应用及其 Rclone 子进程生效</p></div>
+              <button type="button" data-action="test-proxy"><i data-icon="pulse"></i>测试连接</button>
+            </div>
+            <div class="fields">
+              <div class="proxy-choices">
+                <label class="choice"><input type="radio" value="system" name="proxy" checked><span><b>跟随系统代理</b><small>使用系统手动代理或环境变量</small></span></label>
+                <label class="choice"><input type="radio" value="custom" name="proxy"><span><b>自定义应用代理</b><small>HTTP、HTTPS 或 SOCKS5</small></span></label>
+              </div>
+              <div id="proxy-custom" class="stack" hidden>
+                <div class="field">
+                  <label for="proxy-url">代理地址</label>
+                  <input id="proxy-url" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:7890">
+                  <small>支持 http://、https://、socks5:// 和 socks5h://，例如 socks5h://127.0.0.1:1080</small>
+                </div>
+                <div class="columns">
+                  <div class="field"><label for="proxy-user">用户名 <small>可选</small></label><input id="proxy-user" autocomplete="off" placeholder="代理账户"></div>
+                  <div class="field"><label for="proxy-secret">密码 <small>可选</small></label><input id="proxy-secret" type="password" autocomplete="new-password" placeholder="保存在系统凭据库"></div>
+                </div>
+                <label class="check" id="clear-credentials" hidden><input type="checkbox" id="proxy-clear">清除已保存在系统凭据库的代理账号和密码</label>
+                <div class="field"><label for="proxy-bypass">绕过代理 <small>可选</small></label><input id="proxy-bypass" placeholder="例 · example.com, 192.168.0.0/16"><small>HTTP 请求按主机、域名或网段匹配，多个地址用逗号分隔。回环控制接口始终直连。</small></div>
+              </div>
+              <p class="note">测试连接会访问 Rclone 官方下载站。浏览器授权页使用浏览器自身的网络设置。暂不解析 PAC / WPAD 脚本。</p>
+            </div>
+          </section>
+        </div>
+        <div id="performance-settings" hidden>
+          <section class="card">
+            <div class="card-head"><div class="title-icon"><i data-icon="sliders"></i></div><div class="grow"><h2>并发与资源</h2><p>并发越高，CPU、带宽和服务商请求占用越多</p></div><button type="button" data-action="defaults">恢复默认值</button></div>
+            <div class="fields">
+              <label class="setting-row"><span>并行同步任务<small>默认串行传输，可同时运行 1 至 32 个任务</small></span><input id="parallel" type="number" min="1" max="32" required></label>
+              <label class="setting-row"><span>每个任务的文件传输并发<small>同时传输 1 至 64 个文件</small></span><input id="transfers-per-task" type="number" min="1" max="64" required></label>
+              <label class="setting-row"><span>Rclone 检查并发<small>控制文件元数据检查的并发数，范围为 1 至 64</small></span><input id="checkers" type="number" min="1" max="64" required></label>
+              <p class="note" id="total-concurrency"></p>
+            </div>
+          </section>
+        </div>
+        <div class="save-bar">
+          <small id="save-note">设置保存在本机</small>
+          <button type="button" data-action="revert">撤销更改</button>
+          <button type="submit" class="primary"><i data-icon="check"></i>保存设置</button>
+        </div>
+      </form>
+    </section>
+    <footer><i data-icon="tray"></i><span>关闭窗口后常驻托盘</span><span id="footer-network"></span></footer>
+  </main>
+
+  <dialog id="task-dialog">
+    <form id="task-form">
+      <div class="dialog-head"><h2 id="task-title">新建任务</h2><button type="button" class="plain" aria-label="关闭" data-close><i data-icon="close"></i></button></div>
+      <div class="fields">
+        <div class="field"><label for="task-name">任务名称</label><input id="task-name" maxlength="80" required placeholder="例如 工作资料"></div>
+        <div class="field" id="local-select"><label for="local-root">本地文件夹</label><div class="inline"><input id="local-root" required placeholder="选择本地目录" spellcheck="false"><button type="button" data-pick="directory" data-target="local-root"><i data-icon="folder"></i>浏览</button></div></div>
+        <div class="field" id="remote-select"><label for="task-remote">存储连接</label><select id="task-remote"></select></div>
+        <div class="note" id="immutable-roots" hidden></div>
+        <div id="draft-help" class="note">你可以先保存草稿。添加存储连接并确认双向同步后，任务才会开始传输。</div>
+        <div id="task-destination" class="stack">
+          <div class="field"><label for="remote-root">远端文件夹</label>
+            <div class="inline"><input id="remote-root" spellcheck="false" placeholder="例如 Documents/Work，留空使用根目录"><button type="button" data-action="test-directory">测试目录</button></div>
+            <label class="check"><input id="mkdir" type="checkbox">如果子目录不存在，在远端创建</label>
+          </div>
+          <label class="check caution"><input type="checkbox" id="confirm-deletes">我已确认两端路径。双向同步会将一端的删除同步到另一端，请先备份重要文件。</label>
+        </div>
+        <label class="setting-row"><span>远端自动检查间隔（秒）<small>5 至 3600 秒，本地更改由文件事件触发</small></span><input id="poll" type="number" value="15" min="5" max="3600" required></label>
+        <div class="notice form-error" role="alert" hidden></div>
+      </div>
+      <div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary" id="task-save">开始同步</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="auth-dialog">
+    <form id="auth-form" autocomplete="off">
+      <div class="dialog-head"><h2 id="auth-title">添加存储连接</h2><button type="button" class="plain" aria-label="关闭" data-close><i data-icon="close"></i></button></div>
+      <div class="fields">
+        <div id="auth-start" class="stack">
+          <div class="field"><label for="remote-name">连接名称</label><input id="remote-name" placeholder="例如 MyDrive" required minlength="2" maxlength="64"></div>
+          <div class="field"><label for="provider-search">存储服务商</label><input type="search" id="provider-search" placeholder="搜索名称，例如 Google、AWS 或 PikPak"><select aria-label="选择服务商" id="provider" required></select><small id="provider-help"></small></div>
+          <p class="note">向导由 Rclone 提供。配置期间自动同步会暂停，完成或取消后恢复。授权信息由 Rclone 保存到配置文件。</p>
+        </div>
+        <div class="stack" id="auth-fields" hidden></div>
+        <div class="notice form-error" role="alert" hidden></div>
+        <div id="auth-wait" class="note" hidden>正在等待 Rclone 响应，请在打开的浏览器中完成授权。<button class="link" type="button" data-help="oauth">重新打开授权页</button></div>
+      </div>
+      <div class="dialog-actions"><button type="button" data-close>取消</button><button id="auth-next" class="primary">下一步</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="file-dialog">
+    <form id="file-form">
+      <div class="dialog-head"><h2 id="file-title">上传文件</h2><button type="button" class="plain" aria-label="关闭" data-close><i data-icon="close"></i></button></div>
+      <div class="fields">
+        <div class="field"><label for="file-remote">存储连接</label><select id="file-remote" required></select></div>
+        <div class="field"><label for="file-local" id="local-file-label">本地文件</label><div class="inline"><input id="file-local" required spellcheck="false" placeholder="选择文件"><button type="button" id="file-picker" data-pick="upload" data-target="file-local">浏览</button></div></div>
+        <div class="field"><label for="file-path">远端文件路径</label><input id="file-path" required spellcheck="false" placeholder="包含文件名，例如 Documents/报告.pdf"></div>
+        <div class="note">仅传输这一个文件，目标同名文件将保留。手动传输使用已保存的网络代理。</div>
+        <div class="notice form-error" role="alert" hidden></div>
+      </div>
+      <div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary" id="file-submit">上传</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog">
+    <form method="dialog">
+      <div class="dialog-head"><h2 id="confirm-title"></h2></div>
+      <p id="confirm-text"></p>
+      <div class="dialog-actions"><button value="cancel" autofocus>取消</button><button value="ok" id="confirm-ok" class="primary">确定</button></div>
+    </form>
+  </dialog>
+  <div class="toast" role="status" id="toast" hidden></div>
+  <script src="/icons.js"></script>
+  <script src="/app.js"></script>
+  <script src="/settings.js"></script>
+  <script src="/dialogs.js"></script>
+</body>
 </html>

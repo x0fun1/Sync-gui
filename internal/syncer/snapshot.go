@@ -3,18 +3,23 @@ package syncer
 import (
 	"context"
 	"crypto/md5"
+	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 )
 
 var ErrSnapshotChanged = errors.New("file changed while its snapshot was being read")
 
 func LocalSnapshot(ctx context.Context, fullPath string, includeContent bool) (Snapshot, error) {
+	return LocalSnapshotFor(ctx, fullPath, includeContent, "")
+}
+
+func LocalSnapshotFor(ctx context.Context, fullPath string, includeContent bool, reference string) (Snapshot, error) {
 	info, err := os.Lstat(fullPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return Snapshot{}, nil
@@ -36,8 +41,14 @@ func LocalSnapshot(ctx context.Context, fullPath string, includeContent bool) (S
 	}
 	defer file.Close()
 
-	md5Hash := md5.New()
-	if err := copyWithContext(ctx, md5Hash, file); err != nil {
+	algorithm, hasher := "md5:", md5.New()
+	switch {
+	case strings.HasPrefix(reference, "sha1:"):
+		algorithm, hasher = "sha1:", sha1.New()
+	case strings.HasPrefix(reference, "sha256:"):
+		algorithm, hasher = "sha256:", sha256.New()
+	}
+	if err := copyWithContext(ctx, hasher, file); err != nil {
 		return Snapshot{}, err
 	}
 	latest, err := os.Lstat(fullPath)
@@ -47,13 +58,17 @@ func LocalSnapshot(ctx context.Context, fullPath string, includeContent bool) (S
 	if latest.Size() != info.Size() || !latest.ModTime().Equal(info.ModTime()) || !latest.Mode().IsRegular() {
 		return Snapshot{}, ErrSnapshotChanged
 	}
-	snapshot.ContentID = "md5:" + hex.EncodeToString(md5Hash.Sum(nil))
+	snapshot.ContentID = algorithm + hex.EncodeToString(hasher.Sum(nil))
 	return snapshot, nil
 }
 
 func RemoteSnapshot(size int64, modTime int64, id string, hashes map[string]string) Snapshot {
-	parts := make([]string, 0, len(hashes))
-	hashByName := make(map[string]string, len(hashes))
+	version := fmt.Sprintf("remote:%s:%d:%d", id, size, modTime)
+	snapshot := Snapshot{Exists: true, Version: version}
+	if len(hashes) == 0 {
+		return snapshot
+	}
+	hashByName := make(map[string]string, 3)
 	for algorithm, value := range hashes {
 		name := normalizeHashName(algorithm)
 		if name == "" || strings.TrimSpace(value) == "" {
@@ -61,12 +76,6 @@ func RemoteSnapshot(size int64, modTime int64, id string, hashes map[string]stri
 		}
 		hashByName[name] = strings.ToLower(strings.TrimSpace(value))
 	}
-	for algorithm, value := range hashByName {
-		parts = append(parts, algorithm+":"+value)
-	}
-	sort.Strings(parts)
-	version := fmt.Sprintf("remote:%s:%d:%d:%s", id, size, modTime, strings.Join(parts, ","))
-	snapshot := Snapshot{Exists: true, Version: version}
 	for _, algorithm := range []string{"md5", "sha1", "sha256"} {
 		if value, found := hashByName[algorithm]; found {
 			snapshot.ContentID = algorithm + ":" + value
@@ -76,9 +85,10 @@ func RemoteSnapshot(size int64, modTime int64, id string, hashes map[string]stri
 	return snapshot
 }
 
+var hashNameCleaner = strings.NewReplacer("-", "", "_", "", " ", "")
+
 func normalizeHashName(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	value = strings.NewReplacer("-", "", "_", "", " ", "").Replace(value)
+	value = hashNameCleaner.Replace(strings.ToLower(strings.TrimSpace(value)))
 	switch value {
 	case "md5", "sha1", "sha256":
 		return value

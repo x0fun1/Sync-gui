@@ -12,6 +12,10 @@ import (
 )
 
 type Task struct {
+	Draft                bool      `json:"draft"`
+	ConfigPath           string    `json:"configPath,omitempty"`
+	Provider             string    `json:"provider,omitempty"`
+	LocalRemote          string    `json:"localRemote,omitempty"`
 	ID                   string    `json:"id"`
 	Name                 string    `json:"name"`
 	LocalRoot            string    `json:"localRoot"`
@@ -24,9 +28,20 @@ type Task struct {
 }
 
 func NewTask(name, localRoot, remoteRoot string) (Task, error) {
+	return newTask(name, localRoot, remoteRoot, false)
+}
+
+func NewDraft(name, localRoot string) (Task, error) {
+	return newTask(name, localRoot, "", true)
+}
+
+func newTask(name, localRoot, remoteRoot string, draft bool) (Task, error) {
 	var idBytes [16]byte
 	if _, err := rand.Read(idBytes[:]); err != nil {
 		return Task{}, err
+	}
+	if strings.TrimSpace(localRoot) == "" {
+		return Task{}, errors.New("请选择本地文件夹")
 	}
 	absLocalRoot, err := filepath.Abs(strings.TrimSpace(localRoot))
 	if err != nil {
@@ -39,13 +54,18 @@ func NewTask(name, localRoot, remoteRoot string) (Task, error) {
 	if !localInfo.IsDir() {
 		return Task{}, errors.New("local root must be a directory")
 	}
+	absLocalRoot, err = filepath.EvalSymlinks(absLocalRoot)
+	if err != nil {
+		return Task{}, err
+	}
 	task := Task{
 		ID:                hex.EncodeToString(idBytes[:]),
 		Name:              strings.TrimSpace(name),
 		LocalRoot:         filepath.Clean(absLocalRoot),
 		RemoteRoot:        strings.TrimSpace(remoteRoot),
 		RemotePollSeconds: 15,
-		Enabled:           true,
+		Enabled:           !draft,
+		Draft:             draft,
 		CreatedAt:         time.Now().UTC(),
 	}
 	if err := task.Validate(); err != nil {
@@ -61,7 +81,10 @@ func (task Task) Validate() error {
 	if strings.TrimSpace(task.Name) == "" {
 		return errors.New("task name is required")
 	}
-	if strings.TrimSpace(task.RemoteRoot) == "" {
+	if task.Draft && task.Enabled {
+		return errors.New("草稿需要先选择存储连接")
+	}
+	if !task.Draft && strings.TrimSpace(task.RemoteRoot) == "" {
 		return errors.New("remote path is required")
 	}
 	if !filepath.IsAbs(task.LocalRoot) {

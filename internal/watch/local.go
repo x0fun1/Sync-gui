@@ -24,8 +24,9 @@ type Local struct {
 }
 
 type treeOperation struct {
-	path string
-	add  bool
+	path     string
+	relative string
+	add      bool
 }
 
 func NewLocal(root string, changes chan<- syncer.Change) (*Local, error) {
@@ -114,10 +115,13 @@ func (local *Local) runTreeOperations(ctx context.Context) {
 			var err error
 			if operation.add {
 				err = local.addTree(operation.path)
+				if err == nil {
+					err = local.send(ctx, syncer.Change{Path: operation.relative, Kind: syncer.ChangeRescan, IsDir: true})
+				}
 			} else {
 				local.removeWatches(operation.path)
 			}
-			if err != nil {
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				select {
 				case local.treeErrors <- err:
 				case <-ctx.Done():
@@ -177,10 +181,14 @@ func (local *Local) handleEvent(ctx context.Context, event fsnotify.Event) error
 	}
 
 	if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
+		if relativePath == "." {
+			return errors.New("本地同步目录已被移除或重命名")
+		}
 		wasDir := local.directoryKnown(cleanPath)
-		local.forgetWatches(cleanPath)
-		if err := local.queueTreeOperation(ctx, treeOperation{path: cleanPath}); err != nil {
-			return err
+		if wasDir {
+			if err := local.queueTreeOperation(ctx, treeOperation{path: cleanPath}); err != nil {
+				return err
+			}
 		}
 		return local.send(ctx, syncer.Change{Path: relativePath, Kind: syncer.ChangeDelete, IsDir: wasDir})
 	}
@@ -188,13 +196,16 @@ func (local *Local) handleEvent(ctx context.Context, event fsnotify.Event) error
 		return nil
 	}
 
-	info, statErr := os.Stat(cleanPath)
+	info, statErr := os.Lstat(cleanPath)
+	if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
 	if statErr == nil && info.IsDir() {
-		local.markDirectoryPending(cleanPath)
-		if err := local.queueTreeOperation(ctx, treeOperation{path: cleanPath, add: true}); err != nil {
-			return err
+		if event.Op&fsnotify.Create == 0 && local.directoryKnown(cleanPath) {
+			return nil
 		}
-		return local.send(ctx, syncer.Change{Path: relativePath, Kind: syncer.ChangeRescan, IsDir: true})
+		local.markDirectoryPending(cleanPath)
+		return local.queueTreeOperation(ctx, treeOperation{path: cleanPath, relative: relativePath, add: true})
 	}
 	if errors.Is(statErr, fs.ErrNotExist) {
 		return nil
@@ -216,16 +227,6 @@ func (local *Local) markDirectoryPending(root string) {
 	local.mu.Lock()
 	if _, exists := local.watched[root]; !exists {
 		local.watched[root] = false
-	}
-	local.mu.Unlock()
-}
-
-func (local *Local) forgetWatches(root string) {
-	local.mu.Lock()
-	for watched := range local.watched {
-		if watched == root || strings.HasPrefix(watched, root+string(filepath.Separator)) {
-			delete(local.watched, watched)
-		}
 	}
 	local.mu.Unlock()
 }

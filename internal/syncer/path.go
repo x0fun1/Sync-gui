@@ -2,12 +2,14 @@ package syncer
 
 import (
 	"errors"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
 func NormalizeRelativePath(value string) (string, error) {
-	if strings.TrimSpace(value) == "" {
+	if strings.TrimSpace(value) == "" || strings.ContainsRune(value, '\x00') {
 		return "", errors.New("relative path is required")
 	}
 	cleanPath := path.Clean(strings.ReplaceAll(value, "\\", "/"))
@@ -17,8 +19,42 @@ func NormalizeRelativePath(value string) (string, error) {
 	if path.IsAbs(cleanPath) || cleanPath == ".." || strings.HasPrefix(cleanPath, "../") {
 		return "", errors.New("path must stay inside the sync root")
 	}
-	if len(cleanPath) >= 2 && cleanPath[1] == ':' {
+	if len(cleanPath) >= 2 && cleanPath[1] == ':' || !filepath.IsLocal(filepath.FromSlash(cleanPath)) {
 		return "", errors.New("drive-qualified paths are not relative paths")
 	}
 	return cleanPath, nil
+}
+
+func LocalPath(root, relative string) (string, error) {
+	clean, err := NormalizeRelativePath(relative)
+	if err != nil || clean == "." || clean != relative {
+		return "", errors.New("同步文件路径无效")
+	}
+	if err := CheckRoot(root); err != nil {
+		return "", err
+	}
+	segments := strings.Split(clean, "/")
+	current := root
+	for _, segment := range segments[:len(segments)-1] {
+		current = filepath.Join(current, segment)
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("同步路径包含链接或非目录，已停止该文件的操作")
+		}
+	}
+	return filepath.Join(root, filepath.FromSlash(clean)), nil
+}
+
+func CheckRoot(root string) error {
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("本地同步目录不可用，已阻止传输和删除")
+	}
+	return nil
 }
