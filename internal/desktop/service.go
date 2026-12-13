@@ -240,7 +240,7 @@ func (service *Service) monitorClient(client *rclone.Client) {
 		return
 	}
 	service.stopAll()
-	service.issue("service", errors.New("Rclone 已退出，稍后将自动恢复"))
+	service.issue("service", errors.New("同步引擎已退出，稍后将自动恢复"))
 	service.ops.Unlock()
 	select {
 	case <-service.ctx.Done():

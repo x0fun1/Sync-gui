@@ -202,7 +202,7 @@ func (wizard *Wizard) AuthURL(ctx context.Context) (string, error) {
 			return target.String(), nil
 		}
 	}
-	return "", errors.New("Rclone 还没有开启浏览器授权，请稍后重试")
+	return "", errors.New("浏览器授权尚未启动，请稍后重试")
 }
 
 func (wizard *Wizard) Commit() error {
@@ -221,7 +221,7 @@ func (wizard *Wizard) Commit() error {
 	}
 	staged, err := os.Lstat(wizard.staged)
 	if err != nil || !staged.Mode().IsRegular() || staged.Size() == 0 {
-		return errors.New("Rclone 未生成有效的配置文件")
+		return errors.New("未生成有效的 Rclone 配置文件")
 	}
 	if err := os.Chmod(wizard.staged, 0600); err != nil {
 		return err

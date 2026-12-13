@@ -119,9 +119,9 @@ func Start(ctx context.Context, options Options) (*Client, error) {
 	case client.endpoint = <-startup.ready:
 	case <-startupCtx.Done():
 		client.Close()
-		return nil, fmt.Errorf("Rclone 启动超时，请检查配置文件或解锁密码: %w", startupCtx.Err())
+		return nil, fmt.Errorf("启动 Rclone 超时，请检查配置文件或解锁密码 (%w)", startupCtx.Err())
 	case <-client.processDone:
-		return nil, errors.New("Rclone 启动失败，请检查程序版本、配置文件或解锁密码")
+		return nil, errors.New("无法启动 Rclone，请检查程序版本、配置文件或解锁密码")
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -452,7 +452,7 @@ func decodeRCError(response *http.Response) error {
 	case strings.Contains(message, "timeout") || strings.Contains(message, "connection") || strings.Contains(message, "dial tcp"):
 		return errors.New("远端连接失败，请检查网络或代理")
 	default:
-		return fmt.Errorf("Rclone 操作失败 (HTTP %d)，请检查存储配置和路径", response.StatusCode)
+		return fmt.Errorf("存储操作失败 (HTTP %d)，请检查存储配置和路径", response.StatusCode)
 	}
 }
 

@@ -45,7 +45,7 @@ func DefaultSettings() Settings {
 func (settings Settings) Validate() error {
 	for _, location := range []string{settings.BinaryPath, settings.ConfigPath} {
 		if location != "" && (!filepath.IsAbs(location) || strings.ContainsAny(location, "\x00\r\n")) {
-			return errors.New("Rclone 程序和配置文件必须使用绝对路径")
+			return errors.New("请使用 Rclone 程序和配置文件的绝对路径")
 		}
 	}
 	if settings.MaxParallelTasks < 1 || settings.MaxParallelTasks > 32 {

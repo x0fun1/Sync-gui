@@ -42,6 +42,7 @@ function updateTaskDestination() {
   byId("confirm-deletes").required = Boolean(remote);
   byId("remote-root").required = Boolean(local);
   byId("remote-root").placeholder = local ? "填写另一目录的本地绝对路径" : "例如 Documents/Work，留空使用根目录";
+  byId("pick-remote-dir").hidden = !local;
   byId("task-save").textContent = remote ? "开始双向同步" : "保存草稿";
 }
 

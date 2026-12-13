@@ -62,11 +62,11 @@ func Install(ctx context.Context, root string, transport *http.Transport, progre
 	}
 	response, err := transport.RoundTrip(request)
 	if err != nil {
-		return "", errors.New("Rclone 下载连接失败，请检查网络和代理")
+		return "", errors.New("无法连接 Rclone 下载站，请检查网络和代理")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Rclone 下载失败 (HTTP %d)", response.StatusCode)
+		return "", fmt.Errorf("下载 Rclone 失败 (HTTP %d)", response.StatusCode)
 	}
 	if err := installArchive(response.Body, response.ContentLength, name+"/"+executableName(), digest, dest, progress); err != nil {
 		return "", err
@@ -93,7 +93,7 @@ func installArchive(reader io.Reader, size int64, entryName, expected, dest stri
 	}
 	received, err := io.Copy(writer, io.LimitReader(reader, maxArchive+1))
 	if err != nil || received > maxArchive || (size >= 0 && size != received) {
-		return errors.New("Rclone 下载不完整，请重试")
+		return errors.New("下载的 Rclone 安装包不完整，请重试")
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != expected {
 		return errors.New("SHA-256 校验失败，已放弃安装")

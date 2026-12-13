@@ -131,7 +131,8 @@ jobs:
           test "${#apps[@]}" = 1
           app_path="${apps[0]}"
           test -d "$app_path"
-          lipo -verify_arch x86_64 arm64 "$app_path/Contents/MacOS/RcloneSync"
+          lipo "$app_path/Contents/MacOS/RcloneSync" -info
+          lipo "$app_path/Contents/MacOS/RcloneSync" -verify_arch x86_64 arm64
           /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier io.github.x0fun1.rclonesync" "$app_path/Contents/Info.plist"
           plutil -lint "$app_path/Contents/Info.plist"
           test -s "$app_path/Contents/Resources/iconfile.icns"

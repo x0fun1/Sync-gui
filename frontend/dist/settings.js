@@ -114,7 +114,14 @@ async function saveBeforeSetup() {
   return true;
 }
 
-settingsForm.addEventListener("input", markChanged);
+settingsForm.addEventListener("input", (event) => {
+  if (event.target.id !== "unlock-secret") markChanged();
+});
+byId("unlock-secret").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  document.querySelector("[data-action=unlock]").click();
+});
 settingsForm.addEventListener("submit", (event) => {
   event.preventDefault();
   run(settingsForm.querySelector("[type=submit]"), saveSettings);

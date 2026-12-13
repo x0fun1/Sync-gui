@@ -191,7 +191,7 @@
         <div id="draft-help" class="note">你可以先保存草稿。添加存储连接并确认双向同步后，任务才会开始传输。</div>
         <div id="task-destination" class="stack">
           <div class="field"><label for="remote-root">远端文件夹</label>
-            <div class="inline"><input id="remote-root" spellcheck="false" placeholder="例如 Documents/Work，留空使用根目录"><button type="button" data-action="test-directory">测试目录</button></div>
+            <div class="inline"><input id="remote-root" spellcheck="false" placeholder="例如 Documents/Work，留空使用根目录"><button id="pick-remote-dir" type="button" data-pick="directory" data-target="remote-root" hidden>浏览</button><button type="button" data-action="test-directory">测试目录</button></div>
             <label class="check"><input id="mkdir" type="checkbox">如果子目录不存在，在远端创建</label>
           </div>
           <label class="check caution"><input type="checkbox" id="confirm-deletes">我已确认两端路径。双向同步会将一端的删除同步到另一端，请先备份重要文件。</label>

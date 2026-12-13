@@ -298,7 +298,10 @@ const actions = {
   download: () => openFile("download"),
   "cancel-transfer": () => api.CancelTransfer(),
   "test-remote": async (name) => {
-    await api.CheckRemote(name, "");
+    const local = statusData.rclone.remotes.find((item) => item.name === name)?.type === "local";
+    const path = local ? await api.SelectPath("directory") : "";
+    if (local && !path) return;
+    await api.CheckRemote(name, path);
     notify("已成功访问 " + name);
   },
   pause: (id) => api.SetEnabled(id, false),

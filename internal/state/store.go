@@ -12,6 +12,8 @@ import (
 	"time"
 
 	bolt "go.etcd.io/bbolt"
+	bolterrors "go.etcd.io/bbolt/errors"
+
 	"rclone-gui/internal/model"
 	"rclone-gui/internal/syncer"
 )
@@ -196,7 +198,7 @@ func (store *Store) updateTask(ctx context.Context, taskID string, update func(*
 		bucket := tx.Bucket(tasksBucket)
 		encoded := bucket.Get([]byte(taskID))
 		if encoded == nil {
-			return bolt.ErrBucketNotFound
+			return bolterrors.ErrBucketNotFound
 		}
 		var task model.Task
 		if err := json.Unmarshal(encoded, &task); err != nil {
@@ -220,7 +222,7 @@ func (store *Store) DeleteTask(ctx context.Context, taskID string) error {
 			return err
 		}
 		for _, root := range [][]byte{baselinesBucket, localBucket, remoteBucket, pendingBucket, metadataBucket} {
-			if err := tx.Bucket(root).DeleteBucket([]byte(taskID)); err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
+			if err := tx.Bucket(root).DeleteBucket([]byte(taskID)); err != nil && !errors.Is(err, bolterrors.ErrBucketNotFound) {
 				return err
 			}
 		}
@@ -383,7 +385,7 @@ func (store *Store) BaselineRevision(taskID string) (uint64, error) {
 	err := store.db.View(func(tx *bolt.Tx) error {
 		bucket := nestedBucket(tx, baselinesBucket, taskID)
 		if bucket == nil {
-			return bolt.ErrBucketNotFound
+			return bolterrors.ErrBucketNotFound
 		}
 		revision = bucket.Sequence()
 		return nil
@@ -766,7 +768,7 @@ func (store *Store) Retry(ctx context.Context, taskID, relativePath string, caus
 	return store.db.Update(func(tx *bolt.Tx) error {
 		bucket := nestedBucket(tx, pendingBucket, taskID)
 		if bucket == nil {
-			return bolt.ErrBucketNotFound
+			return bolterrors.ErrBucketNotFound
 		}
 		encoded := bucket.Get([]byte(cleanPath))
 		if encoded == nil {
