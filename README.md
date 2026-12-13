@@ -2,7 +2,7 @@
 
 轻量的 Windows 和 macOS 双向文件夹同步工具。桌面界面使用 Go、Wails 和系统 WebView，文件传输与云端授权交给 Rclone。
 
-[下载正式版](https://github.com/x0fun1/Sync-gui/releases/latest) · [文件同步规则](docs/sync-rules.md) · [构建记录](https://github.com/x0fun1/Sync-gui/actions/workflows/release.yml) · [代码结构与运行机制](docs/architecture.md)
+[下载正式版](https://github.com/x0fun1/Sync-gui/releases/latest) · [文件同步规则](docs/sync-rules.md) · [方案对照与实测](docs/sync-comparison.md) · [构建记录](https://github.com/x0fun1/Sync-gui/actions/workflows/release.yml) · [代码结构与运行机制](docs/architecture.md)
 
 ## 开始使用
 
@@ -23,7 +23,7 @@
 
 本地变更稳定后自动上传。其他设备按自己的间隔检查云端，例如选择「5 分钟」相当于 300 秒。启动和恢复任务时会主动检查。卡片上的「上次检查」表示本机最近一次成功读取云端列表的时间。实际同步延迟还包括网络、服务商可见性和传输队列的耗时。
 
-两端内容不同时保留修改时间较新的文件。时间相同且只有一边发生变化时保留变更端，首次同步或两边都改过时以本机为准。旧版生成的 `.conflict-xxxxxxxx` 文件会保留在原处，程序不再生成、上传或下载这种副本。[查看逐项规则与升级说明](docs/sync-rules.md)。
+同步引擎依据上次成功记录区分单边和双边改动。两端内容相同就跳过。只有一端改了内容就传播该版本，即使复制进来的文件时间更早。仅当首次同名不同内容，或双方都改了内容时，才比较文件修改时间，平局保留本机版本。旧版生成的 `.conflict-xxxxxxxx` 文件会保留在原处，程序不再生成、上传或下载这种副本。[查看逐项规则与升级说明](docs/sync-rules.md)。
 
 ## 配置与认证
 

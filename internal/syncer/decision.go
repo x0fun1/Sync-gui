@@ -1,9 +1,13 @@
 package syncer
 
+import "strings"
+
 type Snapshot struct {
 	Exists    bool
 	Version   string
 	ContentID string
+	FileID    uint64 `json:"fileID,omitempty"`
+	Changed   int64  `json:"changed,omitempty"`
 }
 
 type Baseline struct {
@@ -30,16 +34,61 @@ func (base Baseline) Diverged() bool {
 	if !base.Local.Exists || !base.Remote.Exists {
 		return base.Local.Exists != base.Remote.Exists
 	}
-	if base.Local.ContentID != "" && base.Remote.ContentID != "" {
-		return base.Local.ContentID != base.Remote.ContentID
+	return comparableHashes(base.Local.ContentID, base.Remote.ContentID) && base.Local.ContentID != base.Remote.ContentID || DifferentSizes(base.Local, base.Remote)
+}
+
+func comparableHashes(a, b string) bool {
+	if a == "" || b == "" {
+		return false
 	}
-	return DifferentSizes(base.Local, base.Remote)
+	left, _, typedA := strings.Cut(a, ":")
+	right, _, typedB := strings.Cut(b, ":")
+	return (!typedA && !typedB) || (typedA && typedB && left == right)
+}
+
+func (base Baseline) paired() bool {
+	return base.Local.Exists && base.Remote.Exists && !base.Diverged()
+}
+
+// Hash only an affected object when its backend supplies no digest and a write or deletion
+// may discard information. A download can verify the received bytes in its staging file.
+func HashReference(base Baseline, local, remote Snapshot, action Action) string {
+	if !remote.Exists || remote.ContentID != "" || action == ActionNoop {
+		return ""
+	}
+	if local.Exists && action == ActionUpload && !DifferentSizes(local, remote) {
+		return local.ContentID
+	}
+	if base.paired() && !DifferentSizes(remote, base.Local) &&
+		(!local.Exists || contentChanged(local, base.Local, base.Remote)) {
+		return base.Local.ContentID
+	}
+	return ""
+}
+
+// Hashes identify changes relative to the last successful pair. They cannot order two edits.
+func contentChanged(current, before, peer Snapshot) bool {
+	if current.Exists != before.Exists {
+		return true
+	}
+	if !current.Exists {
+		return false
+	}
+	if DifferentSizes(current, before) {
+		return true
+	}
+	for _, prior := range []string{before.ContentID, peer.ContentID} {
+		if comparableHashes(current.ContentID, prior) {
+			return current.ContentID != prior
+		}
+	}
+	return !SameVersion(current, before)
 }
 
 func Resolve(baseline Baseline, local, remote Snapshot) Decision {
-	localChanged := !SameVersion(local, baseline.Local)
-	remoteChanged := !SameVersion(remote, baseline.Remote)
-	paired := baseline.Local.Exists && baseline.Remote.Exists && !baseline.Diverged()
+	paired := baseline.paired()
+	localChanged := !paired || contentChanged(local, baseline.Local, baseline.Remote)
+	remoteChanged := !paired || contentChanged(remote, baseline.Remote, baseline.Local)
 
 	switch {
 	case !local.Exists && !remote.Exists:
@@ -60,11 +109,13 @@ func Resolve(baseline Baseline, local, remote Snapshot) Decision {
 	if sameContent(local, remote) {
 		return Decision{Action: ActionNoop, Baseline: current}
 	}
-	if paired && !remoteChanged && remote.ContentID == "" && sameContent(local, baseline.Local) {
+	switch {
+	case !localChanged && !remoteChanged && !current.Diverged():
 		return Decision{Action: ActionNoop, Baseline: current}
-	}
-	if paired && !localChanged && !remoteChanged && !current.Diverged() {
-		return Decision{Action: ActionNoop, Baseline: baseline}
+	case localChanged && !remoteChanged:
+		return Decision{Action: ActionUpload}
+	case remoteChanged && !localChanged:
+		return Decision{Action: ActionDownload}
 	}
 
 	localMeta, localOK := local.Metadata()
@@ -77,9 +128,6 @@ func Resolve(baseline Baseline, local, remote Snapshot) Decision {
 			return Decision{Action: ActionUpload}
 		}
 	}
-	if paired && remoteChanged && !localChanged {
-		return Decision{Action: ActionDownload}
-	}
 	return Decision{Action: ActionUpload}
 }
 
@@ -90,7 +138,11 @@ func SameVersion(left, right Snapshot) bool {
 	if !left.Exists {
 		return true
 	}
-	return left.Version == right.Version && (left.ContentID == "" || right.ContentID == "" || left.ContentID == right.ContentID)
+	return SameMetadata(left, right) && (left.ContentID == "" || right.ContentID == "" || left.ContentID == right.ContentID)
+}
+
+func SameMetadata(left, right Snapshot) bool {
+	return left.Exists == right.Exists && (!left.Exists || (left.Version == right.Version && left.FileID == right.FileID && left.Changed == right.Changed))
 }
 
 func ConfirmedVersion(now, expected Snapshot) bool {

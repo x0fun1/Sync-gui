@@ -351,7 +351,7 @@ func (engine *Engine) reconcileLocal(ctx context.Context, task model.Task) error
 		if err != nil {
 			return err
 		}
-		snapshot := syncer.LocalMetadata(info)
+		snapshot := syncer.LocalMetadata(current, info)
 		batch = append(batch, state.RemoteEntry{Path: filepath.ToSlash(relativePath), Snapshot: snapshot})
 		if len(batch) >= snapshotBatchSize {
 			return flush()
@@ -663,31 +663,21 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 		return err
 	}
 	decision := syncer.Resolve(baseline, local, remote)
-	if remote.Exists && remote.ContentID == "" {
-		checkDelete := decision.Action == syncer.ActionDeleteRemote && baseline.Local.ContentID != ""
-		checkUpload := decision.Action == syncer.ActionUpload && !syncer.DifferentSizes(local, remote) && (baseline.Diverged() || !syncer.SameVersion(baseline.Remote, remote))
-		if checkUpload || checkDelete {
-			reference := local.ContentID
-			if checkDelete {
-				reference = baseline.Local.ContentID
-			}
-			content, err := engine.Remote.HashFile(ctx, task.RemoteRoot, item.Path, reference)
-			if err != nil {
-				return err
-			}
-			current, err := engine.remoteSnapshot(ctx, task, item.Path)
-			if err != nil {
-				return err
-			}
-			if !syncer.SameVersion(current, remote) {
-				return ErrChangedDuringTransfer
-			}
-			if checkDelete && content != reference {
-				decision.Action = syncer.ActionDownload
-			} else if checkUpload && content == reference {
-				decision = syncer.Decision{Action: syncer.ActionNoop, Baseline: syncer.Baseline{Local: local, Remote: remote}}
-			}
+	if reference := syncer.HashReference(baseline, local, remote, decision.Action); reference != "" {
+		content, err := engine.Remote.HashFile(ctx, task.RemoteRoot, item.Path, reference)
+		if err != nil {
+			return err
 		}
+		current, err := engine.remoteSnapshot(ctx, task, item.Path)
+		if err != nil {
+			return err
+		}
+		if !syncer.SameVersion(current, remote) {
+			return ErrChangedDuringTransfer
+		}
+		verified := remote
+		verified.ContentID = content
+		decision = syncer.Resolve(baseline, local, verified)
 	}
 	if decision.Action != syncer.ActionNoop && engine.OnTransfer != nil {
 		engine.OnTransfer(task, item.Path, decision.Action, false, nil)
@@ -718,7 +708,7 @@ func (engine *Engine) processEvent(ctx context.Context, task model.Task, item st
 		if err != nil {
 			return err
 		}
-		if !syncer.ConfirmedVersion(currentRemote, remote) || !syncer.SameVersion(currentRemote, baseline.Remote) {
+		if !syncer.ConfirmedVersion(currentRemote, remote) {
 			return ErrChangedDuringTransfer
 		}
 		if err := task.CheckDirectories(); err != nil {
@@ -823,7 +813,7 @@ func (engine *Engine) upload(ctx context.Context, task model.Task, relativePath,
 	if err != nil {
 		return err
 	}
-	if !sameLocalMetadata(currentLocal, local) {
+	if !syncer.SameMetadata(currentLocal, local) {
 		return ErrChangedDuringTransfer
 	}
 	copyFile := engine.Remote.CopyFile
@@ -845,7 +835,7 @@ func (engine *Engine) upload(ctx context.Context, task model.Task, relativePath,
 		if err != nil {
 			return err
 		}
-		if !sameLocalMetadata(verified, local) || verified.ContentID != remoteAfter.ContentID {
+		if !syncer.SameMetadata(verified, local) || verified.ContentID != remoteAfter.ContentID {
 			return fmt.Errorf("上传后内容校验未通过，%w", ErrChangedDuringTransfer)
 		}
 		local = verified
@@ -857,7 +847,7 @@ func (engine *Engine) upload(ctx context.Context, task model.Task, relativePath,
 	if err != nil {
 		return err
 	}
-	if !sameLocalMetadata(localAfter, local) {
+	if !syncer.SameMetadata(localAfter, local) {
 		return ErrChangedDuringTransfer
 	}
 	return engine.Store.SaveBaseline(ctx, task.ID, relativePath, syncer.Baseline{Local: local, Remote: remoteAfter})
@@ -936,7 +926,15 @@ func (engine *Engine) download(ctx context.Context, task model.Task, relativePat
 	if err := os.Rename(partPath, targetPath); err != nil {
 		return syncer.Snapshot{}, err
 	}
-	return partSnapshot, nil
+	installed, err := syncer.LocalSnapshot(ctx, targetPath, false)
+	if err != nil {
+		return syncer.Snapshot{}, err
+	}
+	if !installed.Exists || installed.Version != partSnapshot.Version || installed.FileID != partSnapshot.FileID {
+		return syncer.Snapshot{}, ErrChangedDuringTransfer
+	}
+	installed.ContentID = partSnapshot.ContentID
+	return installed, nil
 }
 
 func (engine *Engine) remoteSnapshot(ctx context.Context, task model.Task, relativePath string) (syncer.Snapshot, error) {
@@ -951,16 +949,6 @@ func (engine *Engine) remoteSnapshot(ctx context.Context, task model.Task, relat
 		return syncer.Snapshot{}, fmt.Errorf("remote path %q is a directory", relativePath)
 	}
 	return syncer.RemoteSnapshot(entry.Size, syncer.ModTimeNS(entry.ModTime), entry.ID, entry.Hashes), nil
-}
-
-func sameLocalMetadata(left, right syncer.Snapshot) bool {
-	if left.Exists != right.Exists {
-		return false
-	}
-	if !left.Exists {
-		return true
-	}
-	return left.Version == right.Version
 }
 
 func retryDelay(attempts int) time.Duration {

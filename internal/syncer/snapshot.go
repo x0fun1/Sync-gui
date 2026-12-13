@@ -56,8 +56,9 @@ func ModTimeNS(value time.Time) int64 {
 	return ns
 }
 
-func LocalMetadata(info os.FileInfo) Snapshot {
-	return Snapshot{Exists: true, Version: fmt.Sprintf("local:%d:%d", info.Size(), ModTimeNS(info.ModTime()))}
+func LocalMetadata(path string, info os.FileInfo) Snapshot {
+	id, changed := changeHint(path, info)
+	return Snapshot{Exists: true, Version: fmt.Sprintf("local:%d:%d", info.Size(), ModTimeNS(info.ModTime())), FileID: id, Changed: changed}
 }
 
 func LocalSnapshot(ctx context.Context, fullPath string, includeContent bool) (Snapshot, error) {
@@ -75,7 +76,7 @@ func LocalSnapshotFor(ctx context.Context, fullPath string, includeContent bool,
 	if !info.Mode().IsRegular() {
 		return Snapshot{}, fmt.Errorf("%s is not a regular file", fullPath)
 	}
-	snapshot := LocalMetadata(info)
+	snapshot := LocalMetadata(fullPath, info)
 	if !includeContent {
 		return snapshot, nil
 	}
@@ -99,7 +100,7 @@ func LocalSnapshotFor(ctx context.Context, fullPath string, includeContent bool,
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if latest.Size() != info.Size() || !latest.ModTime().Equal(info.ModTime()) || !latest.Mode().IsRegular() || !os.SameFile(info, latest) {
+	if !latest.Mode().IsRegular() || !SameMetadata(snapshot, LocalMetadata(fullPath, latest)) || !os.SameFile(info, latest) {
 		return Snapshot{}, ErrSnapshotChanged
 	}
 	snapshot.ContentID = algorithm + hex.EncodeToString(hasher.Sum(nil))
