@@ -133,6 +133,13 @@ func (service *Service) Status() Status {
 	case len(result.Running) > 0:
 		result.State = "running"
 		result.Description = fmt.Sprintf("正在监听 %d 个双向任务", len(result.Running))
+		for _, task := range tasks {
+			if result.Running[task.ID] && result.Checked[task.ID].IsZero() {
+				result.State = "checking"
+				result.Description = "正在检查云端文件 · " + task.Name
+				break
+			}
+		}
 	case len(result.Rclone.Remotes) == 0:
 		result.State = "setup"
 		result.Description = "Rclone 已就绪，请添加存储连接"

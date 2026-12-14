@@ -74,7 +74,7 @@
       <div id="history-content" aria-busy="false"></div>
     </section>
     <section id="settings" class="page" hidden>
-      <header><div><h1>设置</h1><p>Rclone Sync 1.0.3 · 管理同步引擎、网络、性能和启动方式</p></div></header>
+      <header><div><h1>设置</h1><p>Rclone Sync 1.0.4 · 管理同步引擎、网络、性能和启动方式</p></div></header>
       <div class="tabs" role="group" aria-label="设置分类">
         <button data-setting="rclone" class="selected">Rclone</button>
         <button data-setting="proxy">网络代理</button>
@@ -229,7 +229,7 @@
           <label class="check caution"><input type="checkbox" id="confirm-deletes">我已确认路径。已同步的文件在一端删除，另一端未改动时也会删除。</label>
         </div>
         <div class="field">
-          <label class="setting-row"><span>本机检查云端的间隔（秒）<small>5 至 3600 秒。本地改动会自动上传，不用等下一次检查。</small></span><input id="poll" type="number" value="15" min="5" max="3600" required></label>
+          <label class="setting-row"><span>本机检查云端的间隔（秒）<small>启用时立即检查一次，之后每 5 至 3600 秒检查。本地改动自动上传。</small></span><input id="poll" type="number" value="15" min="5" max="3600" required></label>
           <div id="poll-choices" role="group" aria-label="常用检查间隔">
             <button type="button" data-seconds="15">15 秒</button>
             <button type="button" data-seconds="60">1 分钟</button>

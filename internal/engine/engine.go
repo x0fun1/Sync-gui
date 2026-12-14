@@ -98,16 +98,23 @@ func (engine *Engine) RunTask(ctx context.Context, task model.Task, slots chan s
 	engine.scans.Delete(task.ID)
 	defer engine.scans.Delete(task.ID)
 	workSignal := make(chan struct{}, 1)
-	monitorCtx, cancel := context.WithCancel(ctx)
-	monitorDone := make(chan struct{})
-	go func() {
-		defer close(monitorDone)
-		engine.runTask(monitorCtx, task, workSignal)
-	}()
+	changes := make(chan syncer.Change, 1024)
+	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	workers.Go(func() { engine.watchLocal(ctx, task, changes, workSignal) })
+	workers.Go(func() { engine.collectChanges(ctx, task, changes, workSignal) })
+	workers.Go(func() { engine.runQueue(ctx, task, slots, workSignal) })
 	defer func() {
 		cancel()
-		<-monitorDone
+		workers.Wait()
 	}()
+
+	// Start the first check directly, independently of local recovery and
+	// transfer slots. Only subsequent checks wait for the polling interval.
+	engine.pollRemote(ctx, task, workSignal)
+}
+
+func (engine *Engine) runQueue(ctx context.Context, task model.Task, slots chan struct{}, workSignal chan struct{}) {
 	for ctx.Err() == nil {
 		next, found, err := engine.Store.NextWork(ctx, task.ID)
 		if err != nil {
@@ -143,20 +150,7 @@ func (engine *Engine) RunTask(ctx context.Context, task model.Task, slots chan s
 	}
 }
 
-func (engine *Engine) runTask(ctx context.Context, task model.Task, workSignal chan<- struct{}) {
-	changes := make(chan syncer.Change, 1024)
-	var monitors sync.WaitGroup
-	monitors.Add(2)
-	go func() {
-		defer monitors.Done()
-		engine.watchLocal(ctx, task, changes, workSignal)
-	}()
-	go func() {
-		defer monitors.Done()
-		engine.pollRemote(ctx, task, workSignal)
-	}()
-	defer monitors.Wait()
-
+func (engine *Engine) collectChanges(ctx context.Context, task model.Task, changes <-chan syncer.Change, workSignal chan<- struct{}) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -257,7 +251,7 @@ func (engine *Engine) pollRemote(ctx context.Context, task model.Task, workSigna
 		interval = time.Duration(task.RemotePollSeconds) * time.Second
 	}
 	var index remoteIndex
-	for {
+	for ctx.Err() == nil {
 		started := time.Now()
 		if err := engine.reconcileRemote(ctx, task, &index); err != nil {
 			if ctx.Err() == nil {

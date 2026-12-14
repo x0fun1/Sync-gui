@@ -5,7 +5,7 @@ const api = window.go?.main?.App;
 const pages = ["tasks", "storage", "transfers", "history", "settings"];
 const titles = {
   setup: "等待配置", idle: "服务就绪", running: "监听中", working: "正在同步",
-  error: "需要处理", busy: "正在准备", confirming: "等待确认",
+  error: "需要处理", busy: "正在准备", confirming: "等待确认", checking: "正在检查",
 };
 const transfers = {
   upload: ["上传", "upload"], download: ["下载", "download"], deleteLocal: ["删除本地文件", "trash"],
@@ -17,6 +17,7 @@ const transfers = {
   confirming: ["等待确认", "clock"],
 };
 let currentPage = "tasks";
+const startingTasks = new Set();
 let statusData = { tasks: [], rclone: {}, running: {}, issues: {}, active: {}, queue: [], history: [] };
 let toastTimer;
 
@@ -168,14 +169,22 @@ function pollDuration(seconds) {
 function taskCard(task) {
   const { running, issues, active, queue } = statusData;
   const started = running[task.id];
+  const starting = !started && startingTasks.has(task.id);
+  const last = statusData.checked?.[task.id];
   const working = Object.entries(active).find(([key]) => key.startsWith(task.id + "/"))?.[1];
   const pending = queue.find((item) => item.task === task.name && ["retry", "blocked"].includes(item.action));
   const confirming = queue.find((item) => item.task === task.name && item.action === "confirming");
-  const issue = issues[task.id] || pending?.message || "";
-  const state = task.draft ? "草稿" : issue ? "需要处理" : working ? "同步中" : confirming ? "等待确认" : started ? "监听中" : task.enabled ? "等待连接" : "已暂停";
+  const issue = starting ? "" : issues[task.id] || pending?.message || "";
+  const checking = started && !last && !issue;
+  const state = task.draft ? "草稿" : starting ? "正在启动" : issue ? "需要处理" : working ? "同步中" :
+    checking ? "正在检查" : confirming ? "等待确认" : started ? "监听中" : task.enabled ? "等待连接" : "已暂停";
   const badge = el("span", "badge " + (issue ? "red" : started ? "ok" : ""), state);
   const action = task.draft ? button("完成配置", "edit-task", "arrow", "", task.id)
     : started ? button("暂停", "pause", "pause", "", task.id) : button("启用", "resume", "play", "", task.id);
+  if (starting) {
+    action.disabled = true;
+    action.setAttribute("aria-busy", "true");
+  }
   const edit = button("", "edit-task", "sliders", "plain", task.id);
   edit.title = "修改名称和检查间隔";
   edit.setAttribute("aria-label", "编辑任务 " + task.name);
@@ -188,10 +197,11 @@ function taskCard(task) {
       icon("sync"), block("path", icon("cloud"), el("span", "", task.remoteRoot || "待选择存储连接"))));
   if (issue) row.append(el("div", "task-warning", issue));
   if (!task.draft) {
-    const last = statusData.checked?.[task.id];
-    const checked = last ? "上次检查 " + new Date(last).toLocaleTimeString("zh-CN", { hour12: false }) : "等待首次检查";
+    const checked = last ? "上次检查 " + new Date(last).toLocaleTimeString("zh-CN", { hour12: false }) : "检查尚未完成";
     const previous = describeTime(task.lastSuccessfulSyncAt);
-    const detail = el("small", "grow", working ? transfers[working.action][0] + " · " + working.path :
+    const detail = el("small", "grow", starting ? "正在连接 Rclone" :
+      working ? transfers[working.action][0] + " · " + working.path :
+      checking ? "正在检查云端文件…" :
       confirming ? confirming.message + " · " + confirming.path :
       started ? checked : previous ? "最近同步 " + previous : "尚未同步");
     if (previous) detail.title = "最近同步 " + previous;
@@ -409,7 +419,18 @@ const actions = {
     notify("已成功访问 " + name);
   },
   pause: (id) => api.SetEnabled(id, false),
-  resume: (id) => api.SetEnabled(id, true),
+  resume: async (id) => {
+    if (startingTasks.has(id)) return;
+    startingTasks.add(id);
+    renderTasks();
+    try {
+      await api.SetEnabled(id, true);
+      render(await api.GetStatus());
+    } finally {
+      startingTasks.delete(id);
+      if (currentPage === "tasks" && !statusData.running[id]) renderTasks();
+    }
+  },
   remove: async (id) => {
     const task = statusData.tasks.find((item) => item.id === id);
     if (!task) return;

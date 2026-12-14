@@ -75,7 +75,7 @@ aside button.exit:hover { color: var(--danger); background: #fff3f1; }
 .dot.setup { background: #e5a236; box-shadow: 0 0 0 4px #fff5df; }
 .dot.running, .dot.idle { background: #12af88; box-shadow: 0 0 0 4px #e4f9f3; }
 .dot.error { background: #dc514f; box-shadow: 0 0 0 4px #ffefef; }
-.dot.busy, .dot.working, .dot.confirming { background: var(--primary); box-shadow: 0 0 0 4px var(--soft); }
+.dot.busy, .dot.working, .dot.confirming, .dot.checking { background: var(--primary); box-shadow: 0 0 0 4px var(--soft); }
 main { display: flex; flex-direction: column; overflow: auto; padding: 36px clamp(28px, 4vw, 62px) 0; }
 .page, footer { width: 100%; max-width: 1080px; margin: 0 auto; flex: none; }
 .page { flex-grow: 1; }
