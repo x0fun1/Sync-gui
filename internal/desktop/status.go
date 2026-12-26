@@ -154,6 +154,10 @@ func (service *Service) Status() Status {
 }
 
 func (service *Service) issue(id string, err error) {
+	service.taskIssue(id, "", err)
+}
+
+func (service *Service) taskIssue(id, name string, err error) {
 	if err == nil || errors.Is(err, service.ctx.Err()) {
 		return
 	}
@@ -165,7 +169,7 @@ func (service *Service) issue(id string, err error) {
 	}
 	service.view.Issues[id] = message
 	service.mu.Unlock()
-	service.record("error", "", "", message)
+	service.record("error", name, "", message)
 }
 
 func (service *Service) scanned(task model.Task) {

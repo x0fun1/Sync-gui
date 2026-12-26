@@ -36,7 +36,7 @@ func NativeRoot(root string) (string, error) {
 	return filepath.FromSlash(volume + native), nil
 }
 
-func location(fs, name string) (filesystem, remote string, err error) {
+func (client *Client) resolve(fs, name string) (filesystem, remote string, err error) {
 	if filepath.IsAbs(fs) {
 		fs, err = LocalFilesystem(fs)
 		if err != nil {
@@ -47,7 +47,24 @@ func location(fs, name string) (filesystem, remote string, err error) {
 	if err != nil {
 		return "", "", fmt.Errorf("%q，%w", name, err)
 	}
-	return fs, remote, nil
+	// Task roots already use Rclone encoding. Never convert them a second
+	// time or clean an ambiguous path into a different task's directory.
+	connection, dir, found := strings.Cut(fs, ":")
+	if !found || client.pikpak[connection+":"] == nil {
+		return fs, remote, nil
+	}
+	dir = strings.Trim(dir, "/")
+	if dir != "" {
+		if _, err := syncer.NativePath(dir); err != nil {
+			return "", "", err
+		}
+		if remote == "" {
+			remote = dir
+		} else {
+			remote = dir + "/" + remote
+		}
+	}
+	return connection + ":", remote, nil
 }
 
 func nativeEntry(item *Entry) error {

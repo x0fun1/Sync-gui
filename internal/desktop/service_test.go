@@ -392,3 +392,48 @@ func TestSettingsUseVaultAndPersistWithoutRclone(t *testing.T) {
 		t.Fatal("secret leaked into preferences")
 	}
 }
+
+func TestPikPakManualTransferKeepsSharedClient(t *testing.T) {
+	s, root := testService(t)
+	if err := os.WriteFile(filepath.Join(root, "test.conf"), []byte("[shared]\ntype = pikpak\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the upload queued so it never reaches a provider.
+	for range cap(s.slots) {
+		s.slots <- struct{}{}
+	}
+	local := filepath.Join(t.TempDir(), "upload")
+	if err := os.WriteFile(local, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TransferFile(ManualRequest{Direction: "upload", LocalPath: local, RemoteName: "shared", RemotePath: "folder/file"}); err != nil {
+		t.Fatal(err)
+	}
+	client := s.client
+	if client == nil {
+		t.Fatal("manual transfer started a separate process")
+	}
+	s.ops.Lock()
+	s.runners["first"] = func() {}
+	s.runners["second"] = func() {}
+	s.stopTask("first")
+	s.stopTask("second")
+	s.ops.Unlock()
+	select {
+	case <-client.Done():
+		t.Fatal("stopping tasks interrupted the manual transfer")
+	default:
+	}
+	s.CancelTransfer()
+	select {
+	case <-client.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("idle RC process left running")
+	}
+	if got := s.Status().History[0].Action; got != "cancel" {
+		t.Fatalf("manual action: %s", got)
+	}
+}

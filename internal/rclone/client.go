@@ -30,6 +30,7 @@ var ErrRemoteNotFound = errors.New("remote object not found")
 type Options struct {
 	Binary         string
 	ConfigPath     string
+	Remotes        []RemoteInfo
 	Environment    []string
 	StartupTimeout time.Duration
 	Transfers      int
@@ -56,6 +57,7 @@ type Client struct {
 	processErr  error
 	close       sync.Once
 	hashes      sync.Map
+	pikpak      map[string]*pikPakSession
 }
 
 func Start(ctx context.Context, options Options) (*Client, error) {
@@ -100,6 +102,7 @@ func Start(ctx context.Context, options Options) (*Client, error) {
 
 	client := &Client{
 		command:  command,
+		pikpak:   pikPakSessions(options.Remotes),
 		username: username,
 		rcPass:   rcPass,
 		http: &http.Client{
@@ -234,17 +237,17 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 		return errors.New("list visitor is required")
 	}
 	listOptions := map[string]any{"recurse": recursive, "noMimeType": true}
-	if _, known := client.hashes.Load(filesystem); !known && recursive && client.command != nil {
-		if _, err := client.FSInfo(ctx, filesystem); err != nil {
-			return err
-		}
-	}
-	client.setHashes(filesystem, listOptions, true)
-	root, _, err := location(filesystem, "")
+	root, prefix, err := client.location(ctx, filesystem, "")
 	if err != nil {
 		return err
 	}
-	parameters := map[string]any{"fs": root, "remote": "", "opt": listOptions}
+	if _, known := client.hashes.Load(root); !known && recursive && client.command != nil {
+		if _, err := client.fsInfo(ctx, root); err != nil {
+			return err
+		}
+	}
+	client.setHashes(root, listOptions, true)
+	parameters := map[string]any{"fs": root, "remote": prefix, "opt": listOptions}
 	response, err := client.request(ctx, "operations/list", parameters)
 	if err != nil {
 		return err
@@ -299,6 +302,13 @@ func (client *Client) List(ctx context.Context, filesystem string, recursive boo
 			}
 			if entry == nil || entry.Path == "" {
 				return errors.New("云端列表中有无效的文件记录")
+			}
+			if prefix != "" {
+				var ok bool
+				entry.Path, ok = strings.CutPrefix(entry.Path, prefix+"/")
+				if !ok || entry.Path == "" {
+					return errors.New("云端列表返回了任务目录以外的路径，已取消本次比对")
+				}
 			}
 			if err := nativeEntry(entry); err != nil {
 				return err
@@ -367,12 +377,12 @@ func readEntry(decoder *json.Decoder) (*Entry, error) {
 
 func (client *Client) Stat(ctx context.Context, filesystem, relativePath string) (Entry, error) {
 	options := map[string]any{"noMimeType": true}
-	if relativePath != "" {
-		client.setHashes(filesystem, options, false)
-	}
-	root, key, err := location(filesystem, relativePath)
+	root, key, err := client.location(ctx, filesystem, relativePath)
 	if err != nil {
 		return Entry{}, err
+	}
+	if relativePath != "" {
+		client.setHashes(root, options, false)
 	}
 	response, err := client.request(ctx, "operations/stat", map[string]any{
 		"fs":     root,
@@ -410,8 +420,12 @@ func (client *Client) Stat(ctx context.Context, filesystem, relativePath string)
 	if item.Path != key || (relativePath == "" && !item.IsDir) {
 		return Entry{}, invalid
 	}
-	if err := nativeEntry(item); err != nil {
-		return Entry{}, err
+	// The full wire path matched exactly. Expose only the caller's native,
+	// task-relative name, even when several tasks share the same backend.
+	item.Path = relativePath
+	item.Name = filepath.Base(relativePath)
+	if relativePath == "" {
+		item.Name = ""
 	}
 	return *item, nil
 }
@@ -426,7 +440,7 @@ func (client *Client) HashFile(ctx context.Context, filesystem, relativePath, re
 	if size == 0 {
 		return "", errors.New("不支持此文件校验算法")
 	}
-	root, key, err := location(filesystem, relativePath)
+	root, key, err := client.location(ctx, filesystem, relativePath)
 	if err != nil {
 		return "", err
 	}
@@ -462,11 +476,11 @@ func (client *Client) CopyNew(ctx context.Context, sourceFS, sourcePath, destina
 }
 
 func (client *Client) copy(ctx context.Context, sourceFS, sourcePath, destinationFS, destinationPath string, immutable bool) error {
-	src, srcKey, err := location(sourceFS, sourcePath)
+	src, srcKey, err := client.location(ctx, sourceFS, sourcePath)
 	if err != nil {
 		return err
 	}
-	dst, dstKey, err := location(destinationFS, destinationPath)
+	dst, dstKey, err := client.location(ctx, destinationFS, destinationPath)
 	if err != nil {
 		return err
 	}
@@ -500,7 +514,7 @@ func (client *Client) copy(ctx context.Context, sourceFS, sourcePath, destinatio
 }
 
 func (client *Client) DeleteFile(ctx context.Context, filesystem, relativePath string) error {
-	root, key, err := location(filesystem, relativePath)
+	root, key, err := client.location(ctx, filesystem, relativePath)
 	if err != nil {
 		return err
 	}
@@ -519,7 +533,7 @@ func (client *Client) DeleteFile(ctx context.Context, filesystem, relativePath s
 }
 
 func (client *Client) Mkdir(ctx context.Context, filesystem, relativePath string) error {
-	root, key, err := location(filesystem, relativePath)
+	root, key, err := client.location(ctx, filesystem, relativePath)
 	if err != nil {
 		return err
 	}
@@ -584,12 +598,18 @@ func decodeRCError(response *http.Response) error {
 		return errors.New("远端目录或存储桶不存在，请检查路径")
 	case strings.Contains(message, "proxy") || strings.Contains(message, "socks"):
 		return errors.New("代理连接失败，请检查网络设置")
-	case strings.Contains(message, "unauthorized") || strings.Contains(message, "401") || strings.Contains(message, "oauth") || strings.Contains(message, "token"):
+	case strings.Contains(message, "timeout") || strings.Contains(message, "deadline exceeded") || strings.Contains(message, "connection") || strings.Contains(message, "dial tcp"):
+		return errors.New("远端连接失败，请检查网络或代理")
+	case strings.Contains(message, "too many requests") || strings.Contains(message, "rate limit") || strings.Contains(message, "too_many_requests") || strings.Contains(message, "http 429"):
+		return errors.New("远端请求过于频繁，请稍后再试")
+	case strings.Contains(message, "captcha_invalid") || strings.Contains(message, "captcha_required") || strings.Contains(message, "verification_required"):
+		return errors.New("远端要求安全验证，请在服务商官网或客户端完成验证")
+	case strings.Contains(message, "invalid_grant"):
+		return errors.New("远端拒绝刷新登录凭据，若持续失败请在管理连接中重新授权")
+	case strings.Contains(message, "unauthorized") || strings.Contains(message, "unauthenticated") || strings.Contains(message, "401") || strings.Contains(message, "oauth") || strings.Contains(message, "token"):
 		return errors.New("远端认证失败，请检查授权或重新连接")
 	case strings.Contains(message, "permission") || strings.Contains(message, "access denied") || strings.Contains(message, "403"):
 		return errors.New("访问被拒绝，请检查存储权限")
-	case strings.Contains(message, "timeout") || strings.Contains(message, "connection") || strings.Contains(message, "dial tcp"):
-		return errors.New("远端连接失败，请检查网络或代理")
 	default:
 		return fmt.Errorf("存储操作失败 (HTTP %d)，请检查存储配置和路径", response.StatusCode)
 	}

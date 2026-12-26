@@ -78,6 +78,13 @@ func (service *Service) TransferFile(request ManualRequest) error {
 	default:
 		return errors.New("请选择上传或下载")
 	}
+	var shared *rclone.Client
+	if remote.Type == "pikpak" {
+		if err := service.ensureClient(); err != nil {
+			return err
+		}
+		shared = service.client
+	}
 	ctx, cancel := context.WithCancel(service.ctx)
 	done := make(chan struct{})
 	service.manualCancel = cancel
@@ -89,7 +96,13 @@ func (service *Service) TransferFile(request ManualRequest) error {
 	service.mu.Unlock()
 	service.notify()
 	go func() {
-		defer close(done)
+		defer func() {
+			// stopManual waits for done while holding ops.
+			close(done)
+			service.ops.Lock()
+			service.closeIdleClient()
+			service.ops.Unlock()
+		}()
 		defer cancel()
 		err := func() error {
 			select {
@@ -97,6 +110,9 @@ func (service *Service) TransferFile(request ManualRequest) error {
 				defer func() { <-slots }()
 			case <-ctx.Done():
 				return ctx.Err()
+			}
+			if shared != nil {
+				return shared.CopyNew(ctx, fromFS, fromKey, toFS, toKey)
 			}
 			client, err := rclone.Start(ctx, options)
 			if err != nil {

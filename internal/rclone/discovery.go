@@ -134,11 +134,18 @@ func (info FSInfo) hashing() hashSupport {
 }
 
 func (client *Client) FSInfo(ctx context.Context, remote string) (FSInfo, error) {
-	var result FSInfo
-	root, _, err := location(remote, "")
+	root, _, err := client.resolve(remote, "")
 	if err != nil {
-		return result, err
+		return FSInfo{}, err
 	}
+	if session := client.pikpak[root]; session != nil {
+		return session.prepare(ctx, client, root)
+	}
+	return client.fsInfo(ctx, root)
+}
+
+func (client *Client) fsInfo(ctx context.Context, root string) (FSInfo, error) {
+	var result FSInfo
 	data, err := client.call(ctx, "operations/fsinfo", map[string]any{"fs": root})
 	if err != nil {
 		return result, err
@@ -146,7 +153,7 @@ func (client *Client) FSInfo(ctx context.Context, remote string) (FSInfo, error)
 	if err = json.Unmarshal(data, &result); err != nil || result.Name == "" {
 		return result, errors.New("无法识别远端存储类型")
 	}
-	client.hashes.Store(remote, result.hashing())
+	client.hashes.Store(root, result.hashing())
 	return result, nil
 }
 

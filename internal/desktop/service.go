@@ -142,6 +142,7 @@ func (service *Service) reconfigure() {
 		service.info = rclone.Probe(service.ctx, service.root, service.options)
 		service.options.Binary = service.info.Binary
 		service.options.ConfigPath = service.info.ConfigPath
+		service.options.Remotes = service.info.Remotes
 	}
 	service.mu.Lock()
 	service.view.Rclone = service.info
@@ -184,13 +185,8 @@ func (service *Service) startTask(task model.Task) error {
 	if err := task.BindDirectories(); err != nil {
 		return err
 	}
-	if service.client == nil {
-		client, err := rclone.Start(service.ctx, service.options)
-		if err != nil {
-			return err
-		}
-		service.client = client
-		go service.monitorClient(client)
+	if err := service.ensureClient(); err != nil {
+		return err
 	}
 	if task.LocalRemote != "" || remote.Type == "alias" || remote.Type == "local" {
 		ctx, cancel := context.WithTimeout(service.ctx, 10*time.Second)
@@ -220,7 +216,7 @@ func (service *Service) startTask(task model.Task) error {
 		OnLocalReady:   service.localReady,
 		OnComplete:     service.completed,
 		OnError: func(task model.Task, operation string, err error) {
-			service.issue(task.ID, errors.New(operation+" · "+err.Error()))
+			service.taskIssue(task.ID, task.Name, errors.New(operation+" · "+err.Error()))
 		},
 	}
 	runCtx, cancel := context.WithCancel(service.ctx)
@@ -272,7 +268,11 @@ func (service *Service) stopTask(id string) {
 	delete(service.view.Checked, id)
 	delete(service.view.Issues, id)
 	service.mu.Unlock()
-	if len(service.runners) == 0 && service.client != nil {
+	service.closeIdleClient()
+}
+
+func (service *Service) closeIdleClient() {
+	if len(service.runners) == 0 && service.client != nil && !service.manualRunning() {
 		_ = service.client.Close()
 		service.client = nil
 	}
@@ -313,15 +313,27 @@ func (service *Service) checkProvider(provider string) error {
 	return nil
 }
 
-func (service *Service) temporaryClient() (*rclone.Client, func(), error) {
+// Called under ops. Keep one RC process from validation through the first
+// scan, including when a manual PikPak transfer starts before any tasks.
+func (service *Service) ensureClient() error {
 	if service.client != nil {
-		return service.client, func() {}, nil
+		return nil
 	}
 	client, err := rclone.Start(service.ctx, service.options)
 	if err != nil {
+		return err
+	}
+	service.client = client
+	go service.monitorClient(client)
+	return nil
+}
+
+func (service *Service) temporaryClient() (*rclone.Client, func(), error) {
+	err := service.ensureClient()
+	if err != nil {
 		return nil, nil, err
 	}
-	return client, func() { _ = client.Close() }, nil
+	return service.client, service.closeIdleClient, nil
 }
 
 func DefaultRoot() (string, error) {
